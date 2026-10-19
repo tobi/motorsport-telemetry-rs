@@ -118,6 +118,15 @@ zero-byte stubs return explicit errors. Remote stub extent remains unknown
 until real media metadata or the player supplies it. The facade exposes path
 failures separately from container failures through `VideoMediaError`.
 
+Some recorders finish with a `free` box whose unused padding reservation
+extends beyond EOF. After complete `ftyp`, `moov` and nonempty `mdat` boxes,
+only this terminal padding payload may be absent. Its header must be complete,
+its size arithmetic valid, and all timing/metadata validation still runs.
+Neither the padding declaration nor EOF supplies a video duration: extents
+still come only from sample/composition/edit tables. Truncated media, metadata,
+unknown boxes, header fragments and source read failures remain explicit errors.
+This recovery never reads padding/media payloads or rewrites the source.
+
 `header_fingerprint` is BLAKE3 over a versioned domain separator, source size,
 and length-framed `ftyp`/`moov` bytes. It supports header/cache identity checks.
 It deliberately ignores video payloads: equal-size files with identical

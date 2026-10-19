@@ -326,8 +326,10 @@ fn stream(
 /// Seeks over at most 4096 top-level box headers and reads only `ftyp` (64 KiB)
 /// and `moov` (32 MiB). Counts and extents come from sample timing/composition
 /// tables and rate-one edit lists; no frame arrays, FPS assumptions or source
-/// telemetry values are used. Fragmented, malformed or unsupported files fail
-/// explicitly. Header fingerprints are not video content hashes.
+/// telemetry values are used. Truncated media/metadata and malformed timing
+/// fail explicitly. An incomplete terminal `free` reservation after complete
+/// `ftyp`/`moov`/`mdat` boxes is unused padding, not missing media; it is skipped
+/// without reading its payload. Header fingerprints are not video content hashes.
 pub fn inspect_mp4_media(path: impl AsRef<Path>) -> Result<VideoMediaMetadata, AimError> {
     let path = path.as_ref();
     let name = path.to_string_lossy();
@@ -363,6 +365,7 @@ fn inspect_reader(
     let mut top_count = 0usize;
     let mut moov = None;
     let mut ftyp = None;
+    let mut complete_media = false;
     while position < byte_size {
         top_count += 1;
         if top_count > MAX_BOXES || byte_size - position < 8 {
@@ -391,9 +394,22 @@ fn inspect_reader(
         };
         let next = position
             .checked_add(size)
-            .filter(|next| *next <= byte_size && size >= header_size as u64)
+            .filter(|_| size >= header_size as u64)
             .ok_or_else(|| invalid(name, "MP4 box exceeds source size"))?;
         let kind = &header[4..8];
+        if next > byte_size {
+            // Some recorders leave an unfilled terminal padding reservation.
+            // Only free's unused payload may be absent, after independently
+            // bounded media and metadata. Never recover a truncated mdat,
+            // moov, header or unknown box, and still validate moov below.
+            if kind == b"free" && ftyp.is_some() && moov.is_some() && complete_media {
+                break;
+            }
+            return Err(invalid(name, "MP4 box exceeds source size"));
+        }
+        if kind == b"mdat" && size > header_size as u64 {
+            complete_media = true;
+        }
         if kind == b"moof" {
             return Err(invalid(name, "fragmented MP4 is unsupported"));
         }

@@ -240,6 +240,122 @@ fn fragmented_and_duplicate_containers_are_explicitly_unsupported() {
     assert!(inspect(vec![]).is_err());
 }
 
+fn complete_movie() -> Vec<u8> {
+    let mut bytes = atom(*b"ftyp", b"isom");
+    bytes.extend(atom(*b"mdat", b"encoded media"));
+    bytes.extend(movie(&[(4, 40)], None, None));
+    bytes
+}
+
+#[test]
+fn oversized_terminal_free_padding_does_not_change_measured_video_times() {
+    let bytes = complete_movie();
+    let expected = inspect(bytes.clone()).unwrap();
+    let mut padded = bytes;
+    // AiM recordings can end with a free box whose unused reservation was
+    // never written in full. No video/timing bytes are missing.
+    padded.extend(words(&[875_575_606]));
+    padded.extend(b"free");
+    padded.extend([0u8; 1_187]);
+    let actual = inspect(padded.clone()).unwrap();
+    assert_eq!(actual.byte_size, padded.len() as u64);
+    assert_eq!(actual.video_streams, expected.video_streams);
+    assert_ne!(actual.header_fingerprint, expected.header_fingerprint);
+    assert_eq!(
+        actual,
+        inspect_mp4_media_reader(&mut Cursor::new(padded.clone()), padded.len() as u64).unwrap()
+    );
+}
+
+#[test]
+fn terminal_padding_recovery_requires_complete_metadata_and_media_boxes() {
+    for missing in [*b"ftyp", *b"mdat", *b"moov"] {
+        let mut bytes = Vec::new();
+        if missing != *b"ftyp" {
+            bytes.extend(atom(*b"ftyp", b"isom"));
+        }
+        if missing != *b"mdat" {
+            bytes.extend(atom(*b"mdat", b"encoded media"));
+        }
+        if missing != *b"moov" {
+            bytes.extend(movie(&[(4, 40)], None, None));
+        }
+        bytes.extend(words(&[1024]));
+        bytes.extend(b"free");
+        assert!(inspect(bytes).is_err(), "missing {missing:?}");
+    }
+}
+
+#[test]
+fn only_unused_terminal_free_payload_may_extend_beyond_eof() {
+    for kind in [*b"mdat", *b"moov", *b"ftyp", *b"moof", *b"skip", *b"uuid"] {
+        let mut bytes = complete_movie();
+        bytes.extend(words(&[1024]));
+        bytes.extend(kind);
+        assert!(inspect(bytes).is_err(), "oversized {kind:?}");
+    }
+    for size in 2..8 {
+        let mut bytes = complete_movie();
+        bytes.extend(words(&[size]));
+        bytes.extend(b"free");
+        assert!(inspect(bytes).is_err(), "invalid free header size {size}");
+    }
+    let mut short_header = complete_movie();
+    short_header.extend(words(&[1]));
+    short_header.extend(b"free");
+    assert!(inspect(short_header).is_err());
+    let mut overflowing = complete_movie();
+    overflowing.extend(words(&[1]));
+    overflowing.extend(b"free");
+    overflowing.extend(u64::MAX.to_be_bytes());
+    assert!(inspect(overflowing).is_err());
+    let mut unknown_tail = complete_movie();
+    unknown_tail.extend(b"trailer");
+    assert!(inspect(unknown_tail).is_err());
+}
+
+#[test]
+fn terminal_padding_does_not_hide_invalid_timing_or_fragmentation() {
+    let mut invalid_timing = complete_movie();
+    let at = invalid_timing
+        .windows(4)
+        .position(|bytes| bytes == b"stts")
+        .unwrap();
+    invalid_timing[at + 8..at + 12].copy_from_slice(&2u32.to_be_bytes());
+    let mut fragmented = complete_movie();
+    fragmented.extend(atom(*b"moof", &[]));
+    for mut bytes in [invalid_timing, fragmented] {
+        bytes.extend(words(&[1024]));
+        bytes.extend(b"free");
+        assert!(inspect(bytes).is_err());
+    }
+}
+
+#[test]
+fn terminal_padding_still_never_reads_media_or_unused_padding_payload() {
+    let moov_at = 3_000_000_000u64;
+    let mut header = atom(*b"ftyp", b"isom");
+    let mdat_size = moov_at - header.len() as u64;
+    header.extend(words(&[1]));
+    header.extend(b"mdat");
+    header.extend(mdat_size.to_be_bytes());
+    let mut moov = movie(&[(4, 40)], None, None);
+    moov.extend(words(&[875_575_606]));
+    moov.extend(b"free");
+    // No readable padding payload. Even a one-byte read beyond its header
+    // fails, while the logical source has an unused terminal reservation.
+    let size = moov_at + moov.len() as u64 + 1195;
+    let mut sparse = SparseMedia {
+        position: 0,
+        header,
+        moov,
+        moov_at,
+    };
+    let actual = inspect_mp4_media_reader(&mut sparse, size).unwrap();
+    assert_eq!(actual.byte_size, size);
+    assert_eq!(actual.video_streams[0].presentation_end_ns, 160_000_000);
+}
+
 #[test]
 fn container_mutations_return_results_without_panicking() {
     let bytes = movie(
