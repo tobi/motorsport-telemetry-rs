@@ -1,6 +1,6 @@
 //! MTJ/MTX document writers and JSON serialization helpers.
 
-use super::align::{collect_aligned, gcd, snap_laps, snap_spans, snap_up, AlignedSeries};
+use super::align::{collect_aligned, gcd, snap_spans, snap_up, AlignedSeries};
 use super::json::invalid;
 use super::{
     valid_iana_timezone, HeaderChrome, JsonlRecording, SidecarHeader, DEFAULT_QUANTUM_NS,
@@ -177,7 +177,9 @@ pub(super) fn write_jsonl_document(
     }
     let mut aligned = Vec::new();
     for (index, channel) in source.channels().iter().enumerate() {
-        if let Some(series) = collect_aligned(source, index, channel) {
+        if !extension {
+            aligned.push(super::acquisition::collect(source, index, channel)?);
+        } else if let Some(series) = collect_aligned(source, index, channel) {
             aligned.push(series);
         }
     }
@@ -187,6 +189,9 @@ pub(super) fn write_jsonl_document(
     for series in &aligned {
         quantum_ns = gcd(quantum_ns, series.period_ns);
         quantum_ns = gcd(quantum_ns, series.t0_ns.saturating_sub(origin_ns));
+    }
+    if !extension {
+        quantum_ns = 1;
     }
     if quantum_ns == 0 {
         quantum_ns = DEFAULT_QUANTUM_NS;
@@ -200,13 +205,17 @@ pub(super) fn write_jsonl_document(
     let laps = if extension {
         Vec::new()
     } else {
-        let laps = snap_laps(&metadata.laps, quantum_ns)?;
+        let laps = metadata.laps.clone();
         for lap in &laps {
             duration_ns = duration_ns.max(snap_up(lap.end_ns, quantum_ns)?);
         }
         laps
     };
-    let spans = snap_spans(source.spans(), quantum_ns)?;
+    let spans = if extension {
+        snap_spans(source.spans(), quantum_ns)?
+    } else {
+        source.spans().to_vec()
+    };
     for span in &spans {
         duration_ns = duration_ns.max(span.end_ns);
     }
@@ -230,7 +239,7 @@ pub(super) fn write_jsonl_document(
             channel_count: aligned.len() as u64,
             sampled_channel_count: aligned
                 .iter()
-                .filter(|series| series.values.iter().any(Option::is_some))
+                .filter(|series| !series.values.is_empty())
                 .count() as u64,
             sample_count: aligned
                 .iter()
@@ -252,6 +261,7 @@ pub(super) fn write_jsonl_document(
                     period_ns: series.period_ns,
                     t0_ns: series.t0_ns,
                     count: series.values.len() as u64,
+                    clock: series.clock.clone(),
                 })
                 .collect(),
         };
@@ -300,6 +310,7 @@ struct HeaderCounts {
 
 /// One `ch` tuple: the channel line's identity without its values.
 struct DirectoryEntry {
+    clock: Option<serde_json::Value>,
     name: String,
     unit: String,
     period_ns: u64,
@@ -351,7 +362,12 @@ fn write_header(
         write_json_string(writer, &entry.unit)?;
         writer.write_all(b",")?;
         write_hz(writer, entry.period_ns)?;
-        write!(writer, ",{},{}]", entry.t0_ns, entry.count)?;
+        write!(writer, ",{},{}", entry.t0_ns, entry.count)?;
+        if let Some(clock) = &entry.clock {
+            writer.write_all(b",")?;
+            serde_json::to_writer(&mut *writer, clock).map_err(|e| invalid(e.to_string()))?;
+        }
+        writer.write_all(b"]")?;
     }
     writer.write_all(b"]")?;
     if origin_ns != 0 {
@@ -616,6 +632,14 @@ fn write_channel(
     writer.write_all(b"]")?;
     if series.t0_ns != origin_ns {
         write!(writer, ",\"t0\":{}", series.t0_ns)?;
+    }
+    if let Some(clock) = &series.clock {
+        writer.write_all(b",\"clk\":")?;
+        serde_json::to_writer(&mut *writer, clock).map_err(|e| invalid(e.to_string()))?;
+    }
+    if let Some(times) = &series.times {
+        writer.write_all(b",\"ts\":")?;
+        serde_json::to_writer(&mut *writer, times).map_err(|e| invalid(e.to_string()))?;
     }
     write_display_fields(writer, &series.display)?;
     if !series.labels.is_empty() {

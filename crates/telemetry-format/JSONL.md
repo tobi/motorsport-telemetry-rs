@@ -9,7 +9,7 @@ frame; plain JSONL is the same line-oriented, inspectable format.
 | | |
 |---|---|
 | Identifier | `mtj` |
-| Current version | `1` |
+| Current version | `2` (MTJ 1 remains readable; MTX remains version 1) |
 | Media type | `application/vnd.motorsport-telemetry+jsonl` |
 | Preferred names | `.telemetry` (zstd), `.telemetry.jsonl`, `.telemetry.jsonl.zstd` |
 | Extension names | `.telemetry.ext.jsonl`, `.telemetry.ext.jsonl.zstd` |
@@ -18,6 +18,41 @@ frame; plain JSONL is the same line-oriented, inspectable format.
 | Newline | `LF` (`U+000A`). Readers MUST also accept `CRLF`. |
 
 ## 1. Design
+
+### MTJ 2 acquisition-clock rules (normative)
+
+MTJ 2 MUST preserve source acquisition clocks, values and exact lap/span bounds.
+It uses `q: 1`; writers MUST NOT snap clocks, regularize runs, drop collisions,
+invent gap samples, or omit empty/all-NaN/irregular channels. Each source channel
+carries `clk` with `id`, stable scalar code `ty` (0–7), unit provenance `us`
+(`declared`, `spec_default`, `unknown`), channel `dur`, `explicit` boolean,
+and `runs` as `[time_base_ns, sample_period_ns, sample_count]` triples. All
+integers MUST fit their core types; count sums and run arithmetic MUST not
+overflow. Runs MUST be in nondecreasing start-time order.
+
+`v` stores decoded engineering values in chunk order. Finite binary64 values
+MUST round-trip; recorded NaN is `null`. Missing acquisition intervals have no
+entry. Empty channels retain an empty `v` and their original runs.
+Grid clocks use the original per-run periods (including zero-period unclocked
+channels); explicit clocks MUST also carry integer-nanosecond `ts`, one stamp
+per acquired value in nondecreasing order, duplicates allowed. Grid clocks
+MUST NOT carry `ts`. Scalar type/provenance govern the shared sampling rules.
+`hz`/`t0` remain compatibility/display hints, never substitutes for `clk`.
+
+The optional `ch` directory's sixth element MUST carry the identical `clk`
+descriptor. Header-only readers restore chunk/scalar facts without reading
+sample lines or `ts`. Full readers MUST reject directory/body disagreement
+(including explicit-clock mode). Header-only success cannot certify body validity.
+Video clocks, linkage and metadata are unchanged. Unknown versions MUST fail
+closed. See [examples and rationale](../../docs/MTJ_ACQUISITION_CLOCKS.md).
+
+The lattice design/rules below describe legacy MTJ 1 and MTX 1. Where these
+conflict with acquisition clocks (including nonempty arrays, single clocks and
+snapping/omission), the MTJ 2 rules above take precedence for recordings only.
+MTX 1 still uses the lattice and MUST NOT contain `clk` or `ts` channel fields.
+
+### Legacy MTJ 1 / MTX 1 lattice
+
 
 JSONL cannot store raw sample columns. Compactness therefore comes from **not
 storing time**. Every sample sits on a single integer-nanosecond lattice. The
@@ -41,7 +76,7 @@ line). A single trailing `LF` after the last record is REQUIRED.
 
 Unknown object keys on the header or a channel MUST be ignored. Unknown
 positions in a lap tuple beyond the fields defined here MUST be ignored.
-A first line that is not an object containing `"mtj": 1` is not an MTJ
+A first line that is not an object containing `"mtj": 1` or `"mtj": 2` is not an MTJ
 recording. An object containing `"mtx": 1` is an **extension** (see §11),
 not a recording.
 

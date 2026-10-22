@@ -2,9 +2,9 @@
 
 use super::json::invalid;
 use crate::write::TelemetryFormatError;
-use motorsport_telemetry_core::{
-    Channel, ChannelDisplay, ChannelLabel, LapMetadata, Span, TelemetrySource,
-};
+#[cfg(test)]
+use motorsport_telemetry_core::LapMetadata;
+use motorsport_telemetry_core::{Channel, ChannelDisplay, ChannelLabel, Span, TelemetrySource};
 
 pub(super) struct AlignedSeries {
     pub(super) name: String,
@@ -12,17 +12,22 @@ pub(super) struct AlignedSeries {
     pub(super) t0_ns: u64,
     pub(super) period_ns: u64,
     pub(super) values: Vec<Option<f64>>,
+    pub(super) clock: Option<serde_json::Value>,
+    pub(super) times: Option<Vec<u64>>,
     pub(super) visible: bool,
     pub(super) labels: Vec<ChannelLabel>,
     pub(super) display: ChannelDisplay,
 }
 impl AlignedSeries {
     pub(super) fn end_ns(&self) -> u64 {
-        self.t0_ns + self.values.len() as u64 * self.period_ns
+        self.clock
+            .as_ref()
+            .and_then(|v| v["dur"].as_u64())
+            .unwrap_or_else(|| self.t0_ns + self.values.len() as u64 * self.period_ns)
     }
 }
-/// Lays one channel onto a single `hz`/`t0` lattice, which is all MTJ can
-/// express for a channel.
+/// Lays an MTX 1 sidecar channel onto its single `hz`/`t0` lattice.
+/// MTJ 2 recording conversion must use `acquisition::collect` instead.
 ///
 /// Readers now fit each gap-free run with its own period so the chunk model
 /// follows the logger's stamps (see `aim_telemetry::period_chunks`), which
@@ -32,7 +37,7 @@ impl AlignedSeries {
 /// nearest its own timestamp: a sample is never more than half a period from
 /// where the logger put it, a slot nothing landed in is `null`, and when two
 /// samples contend for one slot the earlier one is kept. That is the loss
-/// inherent to the MTJ schema, not a property of the channel.
+/// inherent to the MTX 1 schema, not a property of the channel.
 pub(super) fn collect_aligned(
     source: &dyn TelemetrySource,
     index: usize,
@@ -73,6 +78,8 @@ pub(super) fn collect_aligned(
         return None;
     }
     Some(AlignedSeries {
+        clock: None,
+        times: None,
         name: channel.name.clone(),
         unit: channel.unit.clone(),
         t0_ns,
@@ -154,6 +161,7 @@ pub(super) fn snap_spans(
         })
         .collect()
 }
+#[cfg(test)]
 pub(super) fn snap_laps(
     laps: &[LapMetadata],
     quantum_ns: u64,

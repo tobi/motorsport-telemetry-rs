@@ -1,4 +1,4 @@
-//! Motorsport Telemetry JSONL (MTJ): compact, time-aligned interchange.
+//! Motorsport Telemetry JSONL (MTJ): compact, acquisition-clock interchange.
 //!
 //! The normative rules live in `JSONL.md`. This module is a conforming
 //! reader and writer.
@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+mod acquisition;
 mod align;
 mod json;
 mod read;
@@ -38,8 +39,8 @@ pub use write::{
 pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 /// Default zstd level for compressed MTJ documents. This one goes to 11.
 pub const JSONL_ZSTD_LEVEL: i32 = 11;
-/// Document version written and accepted by this module.
-pub const JSONL_VERSION: u16 = 1;
+/// Recording version written by this module; readers also accept legacy MTJ 1.
+pub const JSONL_VERSION: u16 = 2;
 /// Extension (`mtx`) document version written and accepted by this module.
 pub const JSONL_EXT_VERSION: u16 = 1;
 /// Recommended lattice quantum when a recording has no regular channels.
@@ -58,6 +59,7 @@ pub struct JsonlRecording {
     pub(super) laps: Vec<LapMetadata>,
     pub(super) channels: Vec<Channel>,
     pub(super) values: Vec<Vec<f64>>,
+    pub(super) sample_times: Vec<Option<Vec<u64>>>,
     pub(super) quantum_ns: u64,
     pub(super) origin_ns: u64,
     pub(super) duration_ns: u64,

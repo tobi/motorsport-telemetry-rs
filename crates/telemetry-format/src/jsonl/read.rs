@@ -22,6 +22,8 @@ use std::io::BufRead;
 /// Everything the first line of an MTJ/MTX document says, before any channel
 /// is read. Shared by the full parser and the header-only metadata reader.
 pub(super) struct ParsedHeader {
+    pub(super) version: u64,
+    pub(super) directory_clocks: Option<Vec<Option<Value>>>,
     pub(super) extension: bool,
     pub(super) quantum_ns: u64,
     pub(super) duration_ns: u64,
@@ -73,12 +75,15 @@ pub(super) fn parse_header_line(header_line: &str) -> Result<ParsedHeader, Telem
     } else {
         u64::from(JSONL_VERSION)
     };
-    if version != expected {
+    if version != expected && (extension || version != 1) {
         return Err(invalid(format!(
             "unsupported {version_key} version {version}"
         )));
     }
     let (quantum_ns, duration_ns, origin_ns) = parse_group_header(header, "header")?;
+    if !extension && version >= 2 && quantum_ns != 1 {
+        return Err(invalid("MTJ 2 requires nanosecond quantum"));
+    }
 
     let identity = SourceIdentity {
         driver: string_field(header, "drv"),
@@ -203,7 +208,7 @@ pub(super) fn parse_header_line(header_line: &str) -> Result<ParsedHeader, Telem
                     .ok_or_else(|| invalid(format!("ch {name} has a non-positive hz")))?;
                 let t0_ns = json_u64(&fields[3])?.ok_or_else(|| invalid("ch t0"))?;
                 let count = json_u64(&fields[4])?.ok_or_else(|| invalid("ch count"))?;
-                channels.push(Channel {
+                let mut channel = Channel {
                     id: index as u32,
                     name: name.to_owned(),
                     unit: unit.to_owned(),
@@ -222,12 +227,26 @@ pub(super) fn parse_header_line(header_line: &str) -> Result<ParsedHeader, Telem
                     }],
                     sample_count: count,
                     duration_ns: t0_ns.saturating_add(count.saturating_mul(period_ns)),
-                });
+                };
+                if let Some(clock) = fields.get(5) {
+                    if version < 2 || extension {
+                        return Err(invalid("acquisition clock requires MTJ 2"));
+                    }
+                    channel = super::acquisition::parse(clock, name, unit, count)?;
+                }
+                channels.push(channel);
             }
             Some(channels)
         }
     };
+    let directory_clocks = header.get("ch").and_then(Value::as_array).map(|rows| {
+        rows.iter()
+            .map(|row| row.as_array().and_then(|a| a.get(5)).cloned())
+            .collect()
+    });
     Ok(ParsedHeader {
+        version,
+        directory_clocks,
         extension,
         quantum_ns,
         duration_ns,
@@ -269,6 +288,9 @@ impl JsonlRecording {
         let mut lines = reader.lines();
         let header_line = next_record(&mut lines, "header")?;
         let ParsedHeader {
+            version,
+            directory,
+            directory_clocks,
             extension,
             quantum_ns,
             duration_ns,
@@ -299,6 +321,8 @@ impl JsonlRecording {
 
         let mut channels = Vec::new();
         let mut values = Vec::new();
+        let mut sample_times = Vec::new();
+        let mut clocks = Vec::new();
         let mut channel_visible = Vec::new();
         let mut channel_labels = Vec::new();
         let mut channel_display = Vec::new();
@@ -358,6 +382,7 @@ impl JsonlRecording {
                         record_duration_ns,
                         channel_index,
                         extension,
+                        !extension && version >= 2,
                     )?;
                     if !names.insert(parsed.channel.name.clone()) {
                         return Err(invalid(format!(
@@ -367,6 +392,8 @@ impl JsonlRecording {
                     }
                     channels.push(parsed.channel);
                     values.push(parsed.values);
+                    sample_times.push(parsed.times);
+                    clocks.push(parsed.clock);
                     channel_visible.push(parsed.visible);
                     channel_labels.push(parsed.labels);
                     channel_display.push(parsed.display);
@@ -383,6 +410,21 @@ impl JsonlRecording {
             sidecar_groups.push(finished);
         }
 
+        if version >= 2 && !extension {
+            if directory_clocks.is_some_and(|expected| expected != clocks) {
+                return Err(invalid("acquisition header/body clock disagreement"));
+            }
+            if let Some(expected) = directory {
+                if expected.len() != channels.len()
+                    || !expected
+                        .iter()
+                        .zip(&channels)
+                        .all(|(a, b)| super::acquisition::same(a, b))
+                {
+                    return Err(invalid("acquisition header/body disagreement"));
+                }
+            }
+        }
         Ok(Self {
             path,
             source_format,
@@ -395,6 +437,7 @@ impl JsonlRecording {
             laps,
             channels,
             values,
+            sample_times,
             quantum_ns,
             origin_ns,
             duration_ns,
@@ -716,6 +759,7 @@ fn parse_channel(
     duration_ns: u64,
     id: u32,
     require_vis: bool,
+    allow_clock: bool,
 ) -> Result<ParsedChannel, TelemetryFormatError> {
     let name = record
         .get("n")
@@ -753,7 +797,14 @@ fn parse_channel(
         .get("v")
         .and_then(Value::as_array)
         .ok_or_else(|| invalid(format!("channel {name} is missing v")))?;
-    if raw_values.is_empty() {
+    let clock = record.get("clk");
+    if (clock.is_some() || record.contains_key("ts")) && !allow_clock {
+        return Err(invalid("acquisition clock requires MTJ 2"));
+    }
+    if clock.is_none() && record.contains_key("ts") {
+        return Err(invalid("ts requires clk"));
+    }
+    if raw_values.is_empty() && clock.is_none() {
         return Err(invalid(format!("channel {name} has no samples")));
     }
     let mut values = Vec::with_capacity(raw_values.len());
@@ -772,7 +823,7 @@ fn parse_channel(
     }
     let sample_count = values.len() as u64;
     let channel_end = t0_ns.saturating_add(sample_count.saturating_mul(period_ns));
-    if channel_end > duration_ns.saturating_add(period_ns) {
+    if clock.is_none() && channel_end > duration_ns.saturating_add(period_ns) {
         return Err(invalid(format!(
             "channel {name} extends beyond dur + one period"
         )));
@@ -784,31 +835,48 @@ fn parse_channel(
             "channel {name} labels are only allowed on plt=trace"
         )));
     }
-    Ok(ParsedChannel {
-        channel: Channel {
-            id,
-            name: name.to_owned(),
-            unit,
-            unit_source: if record
-                .get("u")
-                .and_then(Value::as_str)
-                .is_some_and(|u| !u.is_empty())
-            {
-                UnitSource::Declared
-            } else {
-                UnitSource::Unknown
-            },
-            sample_type: SampleType::F64,
-            chunks: vec![Chunk {
-                sample_period_ns: period_ns,
-                sample_count,
-                data_ptr: 0,
-                sample_base: 0,
-                time_base_ns: t0_ns,
-            }],
-            sample_count,
-            duration_ns: channel_end,
+    let mut channel = Channel {
+        id,
+        name: name.to_owned(),
+        unit,
+        unit_source: if record
+            .get("u")
+            .and_then(Value::as_str)
+            .is_some_and(|u| !u.is_empty())
+        {
+            UnitSource::Declared
+        } else {
+            UnitSource::Unknown
         },
+        sample_type: SampleType::F64,
+        chunks: vec![Chunk {
+            sample_period_ns: period_ns,
+            sample_count,
+            data_ptr: 0,
+            sample_base: 0,
+            time_base_ns: t0_ns,
+        }],
+        sample_count,
+        duration_ns: channel_end,
+    };
+    let times = record
+        .get("ts")
+        .map(|v| {
+            v.as_array()
+                .ok_or_else(|| invalid("ts must be an array"))?
+                .iter()
+                .map(|v| json_u64(v)?.ok_or_else(|| invalid("ts must be integer nanoseconds")))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    if let Some(clock) = clock {
+        channel = super::acquisition::parse(clock, name, &channel.unit, sample_count)?;
+        super::acquisition::validate_times(clock, times.as_deref(), values.len())?;
+    }
+    Ok(ParsedChannel {
+        channel,
+        times,
+        clock: clock.cloned(),
         values,
         visible: parse_vis(record, require_vis, &format!("channel {name}"))?,
         labels,
@@ -816,6 +884,8 @@ fn parse_channel(
     })
 }
 struct ParsedChannel {
+    times: Option<Vec<u64>>,
+    clock: Option<Value>,
     channel: Channel,
     values: Vec<f64>,
     visible: bool,

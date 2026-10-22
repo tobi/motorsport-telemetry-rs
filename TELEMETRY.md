@@ -11,11 +11,14 @@ short name is the default destination. Readers detect compression by
 content. MTX sidecars are separate JSONL documents joined with
 `JsonlRecording::attach`.
 
-MTJ aligns samples to each channel's `hz`/`t0` lattice and preserves finite
-numeric sample values as binary64. Timestamp placement can be quantized by
-up to half a channel period; collisions keep the earlier observation, gaps
-are `null`, and irregular event streams are omitted. Keep the original vendor
-recording when the exact source encoding or irregular samples are needed.
+MTJ 2 preserves original acquisition runs, explicit integer-nanosecond stamps,
+finite binary64 values, scalar types, missingness and exact lap/span bounds.
+It never regularizes, snaps or drops colliding samples. `clk` restores original
+chunk clocks; explicit mode also carries `ts`. Acquired NaNs are null; absent
+intervals get no invented sample. Empty channels survive. See
+[acquisition clocks](docs/MTJ_ACQUISITION_CLOCKS.md). MTJ 1 remains readable as
+legacy lattice evidence; its discarded clocks cannot be recovered. Keep vendor
+originals. MTX 1 retains its lattice and independent version.
 Header-only reads stream decompression through the header and laps lines;
 they never parse channel values in current recordings.
 
@@ -23,8 +26,8 @@ they never parse channel values in current recordings.
 
 | Kind | Preferred name | First line |
 |---|---|---|
-| Recording (default) | `Name.telemetry` | zstd frame `28 B5 2F FD` wrapping `{"mtj":1,...}` |
-| Recording | `Name.telemetry.jsonl` or `.zstd` | `{"mtj":1,...}` |
+| Recording (default) | `Name.telemetry` | zstd frame `28 B5 2F FD` wrapping `{"mtj":2,...}` |
+| Recording | `Name.telemetry.jsonl` or `.zstd` | `{"mtj":2,...}` |
 | Sidecar | `Name.telemetry.ext.jsonl` or `.zstd` | `{"mtx":1,...}` |
 
 Also accepted: `.jsonl`, `.mtj`, `.ext.jsonl`, `.mtx.jsonl`, and those
@@ -57,6 +60,8 @@ zone (`America/New_York`) used only to format a paddock wall clock. Never
 join with `tz`. `date` / `time` are decorative vendor strings. `clk`+`abs`
 is leftover vendor-clock metadata and is not a join key.
 
+For MTJ 2, `q` is 1 ns and source `clk`/`ts` are authoritative; the formula
+above and remaining lattice rules apply to legacy MTJ 1 and MTX 1 only.
 Header `q` is the lattice quantum. `o` defaults to `0`. Every `t0`, sample
 time, lap boundary, span `s`/`e`, label `ns`, and `dur` is a lattice point
 `o + k·q`. `dur` is exclusive.

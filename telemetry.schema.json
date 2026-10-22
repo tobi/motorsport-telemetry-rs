@@ -1408,10 +1408,27 @@
         "q",
         "dur"
       ],
+      "allOf": [{"if": {"properties": {"mtj": {"const": 2}}}, "then": {"properties": {"q": {"const": 1}}}}],
       "properties": {
+        "nc": {"type": "integer", "minimum": 0},
+        "nsc": {"type": "integer", "minimum": 0},
+        "ns": {"type": "integer", "minimum": 0},
+        "dids": {"type": "array", "items": {"type": "number"}},
+        "fl": {"description": "Fastest-lap number or null."},
+        "sch": {"type": "string"},
+        "ch": {
+          "type": "array", "items": {
+            "type": "array", "minItems": 5, "maxItems": 6,
+            "prefixItems": [
+              {"type": "string"}, {"type": "string"},
+              {"type": "number", "exclusiveMinimum": 0}, {"$ref": "#/$defs/ns"},
+              {"type": "integer", "minimum": 0}, {"$ref": "#/$defs/acquisitionClock"}
+            ]
+          }
+        },
         "mtj": {
-          "description": "Recording document version. Independent of mtx.",
-          "const": 1,
+          "description": "Recording version: 2 preserves acquisition clocks; 1 is legacy lattice evidence. Independent of mtx.",
+          "enum": [1, 2],
           "examples": [
             1
           ]
@@ -1669,8 +1686,28 @@
         }
       ]
     },
+    "acquisitionClock": {
+      "description": "MTJ 2 original acquisition layout. Runs are [start ns, period ns, count]; counts sum to v length. explicit=true requires one integer ts per value. Header/body descriptors must agree.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ty", "us", "dur", "explicit", "runs"],
+      "properties": {
+        "id": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "ty": {"type": "integer", "minimum": 0, "maximum": 7},
+        "us": {"enum": ["declared", "spec_default", "unknown"]},
+        "dur": {"$ref": "#/$defs/ns"},
+        "explicit": {"type": "boolean"},
+        "runs": {"type": "array", "items": {
+          "type": "array", "minItems": 3, "maxItems": 3,
+          "items": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+        }}
+      }
+    },
     "channel": {
       "title": "Sample channel",
+      "allOf": [
+        {"if": {"not": {"required": ["clk"]}}, "then": {"properties": {"v": {"minItems": 1}}}}
+      ],
       "description": "One sampled signal. Required: n hz v. MTX also requires vis. t[i] = t0 + i·period_ns(hz). null in v is a missing value at that instant, not a hole in time.\n\nForeign signals (do not overlay on Speed):\n  Water Temp   plt=gauge   sc=[60,120]  rnd=1  fmt=0.0°C\n  Heart Rate   plt=gauge   sc=[40,200]  rnd=0  fmt=000\n  SpO2         plt=gauge   sc=[80,100]  rnd=0  fmt=000%\n  Wind Dir     plt=compass sc=[0,360]   rnd=0  fmt=0°\n\nlbl is legal only when plt is omitted or trace.",
       "type": "object",
       "additionalProperties": false,
@@ -1680,6 +1717,8 @@
         "v"
       ],
       "properties": {
+        "clk": {"$ref": "#/$defs/acquisitionClock"},
+        "ts": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}},
         "k": {
           "description": "Omit or c. Never s (that is a span).",
           "const": "c",
@@ -1705,9 +1744,8 @@
           "$ref": "#/$defs/unit"
         },
         "v": {
-          "description": "Engineering values, oldest first. At least one element. null = missing at that lattice instant. Integers as JSON integers (12 not 12.0).",
+          "description": "Engineering values in acquisition order. MTJ 2 permits empty channels with clk; null is acquired NaN, never an invented gap sample. Legacy MTJ/MTX use lattice instants.",
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": [
               "number",

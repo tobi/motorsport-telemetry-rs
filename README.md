@@ -15,9 +15,11 @@ and convert to compressed JSONL.
 
 `.telemetry` is an MTJ JSONL document in one zstd frame. Plain JSONL and MTX
 sidecars are also supported; readers detect compression from the contents.
-Conversion aligns samples to a time lattice, preserves finite numeric values,
-and omits irregular channels. Timestamp quantization and slot collisions remain
-lossy. Keep the vendor recording when exact original samples are needed.
+MTJ 2 conversion preserves original acquisition chunks, explicit integer-nanosecond
+timestamps, missing samples, scalar metadata and exact lap bounds; it never
+regularizes or drops colliding samples. MTJ 1 remains readable but its earlier
+lattice conversion cannot recover discarded clock truth. Keep vendor originals.
+See [acquisition clocks](docs/MTJ_ACQUISITION_CLOCKS.md).
 Video files remain separate; their timestamps and references are preserved.
 
 ## CLI

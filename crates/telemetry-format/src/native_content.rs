@@ -126,7 +126,7 @@ fn fingerprint_reader(
         || fields
             .get("mtj")
             .and_then(|value| serde_json::from_str::<u16>(value.get()).ok())
-            != Some(JSONL_VERSION)
+            .is_none_or(|version| version != 1 && version != JSONL_VERSION)
     {
         return Err(NativeContentFingerprintError::Invalid(
             "expected supported MTJ recording header".into(),

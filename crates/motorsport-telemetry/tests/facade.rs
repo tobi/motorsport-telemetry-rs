@@ -88,7 +88,17 @@ fn delayed_aim_gps_recovers_existing_coordinates_through_jsonl_conversion() {
     assert_eq!(recording.sample_at(fix, 183 * SECOND_NS, false), Some(3.0));
     // The inferred lead-in must not change the GPS channel's rate in MTJ.
     let latitude = recording.signal_roles().latitude.unwrap();
-    assert_eq!(recording.channels()[latitude].sample_count, 300);
+    let original_latitude = passed.signal_roles().latitude.unwrap();
+    // MTJ 2 retains 295 acquisitions rather than inventing five null gap slots.
+    assert_eq!(recording.channels()[latitude].sample_count, 295);
+    assert_eq!(
+        recording.channels()[latitude].sample_count,
+        passed.channels()[original_latitude].sample_count
+    );
+    assert_eq!(
+        recording.channels()[latitude].frequency_hz(),
+        passed.channels()[original_latitude].frequency_hz()
+    );
     let stripped = dir.path().join("stripped.telemetry");
     telemetry_format::write_telemetry_stripped(&recording, &stripped).unwrap();
     let raw = open(stripped).unwrap();

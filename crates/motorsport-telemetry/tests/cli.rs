@@ -422,8 +422,8 @@ fn convert_defaults_to_zstd_mtj_and_verify_accepts_all_encodings() {
     assert!(verified.status.success(), "{verified:?}");
     let stdout = String::from_utf8(verified.stdout).unwrap();
     // `.telemetry` is a zstd MTJ frame now; verify tells that from content.
-    assert_eq!(stdout.matches("mtj:1").count(), 3, "{stdout}");
-    assert_eq!(stdout.matches("mtj:1  zstd").count(), 2, "{stdout}");
+    assert_eq!(stdout.matches("mtj:2").count(), 3, "{stdout}");
+    assert_eq!(stdout.matches("mtj:2  zstd").count(), 2, "{stdout}");
     assert!(!stdout.contains("FAIL"), "{stdout}");
     let head = std::fs::read(&recording).unwrap();
     assert_eq!(&head[..4], &[0x28, 0xB5, 0x2F, 0xFD], "zstd magic");
@@ -516,7 +516,7 @@ fn convert_without_output_writes_next_to_the_input() {
     let verified = cli().args(["verify", dest]).output().unwrap();
     assert!(verified.status.success(), "{verified:?}");
     let report = String::from_utf8(verified.stdout).unwrap();
-    assert!(report.contains("mtj:1  zstd"), "{report}");
+    assert!(report.contains("mtj:2  zstd"), "{report}");
     assert!(report.contains("ok"), "{report}");
 }
 

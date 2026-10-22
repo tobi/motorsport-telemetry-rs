@@ -106,9 +106,13 @@ only; never substitute GPS projection or elapsed-time fraction for it.
 documents; `JSONL_EXT_VERSION` independently versions MTX sidecars. The user guide (layout + examples) is `TELEMETRY.md`. The writer-strict
 schema is `telemetry.schema.json`. The normative JSONL rules are
 `crates/telemetry-format/JSONL.md`.
-A valid file is time-aligned: no per-sample timestamps, every `t0` / sample
-instant / lap boundary / `dur` on the header lattice `q`. Irregular channels
-are omitted, not given `[t, v]` pairs. Preferred names are `.telemetry.jsonl`
+MTJ 2 preserves acquisition clocks: `q: 1`, original `clk.runs`, optional
+integer `ts` for explicit clocks, exact lap/span bounds, and every acquired
+sample (including null/NaN). Never regularize, snap, drop collisions, or fill
+gaps during recording conversion. The header's sixth `ch` element duplicates
+`clk` for metadata-only reads; full reads validate header/body agreement.
+MTJ 1 remains readable as immutable evidence; MTX 1 retains its lattice.
+See `docs/MTJ_ACQUISITION_CLOCKS.md`. Preferred names are `.telemetry.jsonl`
 and `.telemetry.jsonl.zstd`. Writers compress with zstd level 11 by default
 (`write_jsonl_from_source`); pass `compress: false` to
 `write_jsonl_from_source_with` for raw UTF-8. Readers sniff the zstd magic

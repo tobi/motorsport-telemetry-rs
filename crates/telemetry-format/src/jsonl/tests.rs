@@ -156,6 +156,47 @@ fn tiny() -> TinySource {
     }
 }
 
+fn assert_exact_acquisition(source: &dyn TelemetrySource, opened: &JsonlRecording) {
+    assert_eq!(opened.channels().len(), source.channels().len());
+    for (i, (a, b)) in source.channels().iter().zip(opened.channels()).enumerate() {
+        assert!(acquisition::same(a, b), "channel {i}");
+        assert_eq!(
+            matches!(source.sample_times(i), SampleTimes::Explicit(_)),
+            matches!(opened.sample_times(i), SampleTimes::Explicit(_))
+        );
+        for (j, c) in a.chunks.iter().enumerate() {
+            for local in 0..c.sample_count {
+                let original = source.decode(i, j, local);
+                let converted = opened.decode(i, j, local);
+                assert!(
+                    original == converted || original.is_nan() && converted.is_nan(),
+                    "decode channel{i}"
+                );
+                let stamp = source.sample_time_ns(i, j, local);
+                assert_eq!(opened.sample_time_ns(i, j, local), stamp);
+                for at in [
+                    stamp.saturating_sub(1),
+                    stamp,
+                    stamp.saturating_add(1),
+                    stamp.saturating_add(c.sample_period_ns / 2),
+                ] {
+                    for linear in [false, true] {
+                        let x = source.sample_at(i, at, linear);
+                        let y = opened.sample_at(i, at, linear);
+                        assert!(
+                            match (x, y) {
+                                (None, None) => true,
+                                (Some(x), Some(y)) => x == y || x.is_nan() && y.is_nan(),
+                                _ => false,
+                            },
+                            "clock channel{i} at{at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
 fn jittered_times(period_ns: u64, count: u64, t0_ns: u64, jitter_ns: i64) -> Vec<u64> {
     (0..count)
         .map(|index| {
@@ -225,7 +266,7 @@ fn writes_header_laps_then_compact_channels() {
     let text = String::from_utf8(bytes).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), 4);
-    assert!(lines[0].starts_with("{\"mtj\":1,\"q\":10000000,\"dur\":40000000"));
+    assert!(lines[0].starts_with("{\"mtj\":2,\"q\":1,\"dur\":40000000"));
     assert!(lines[0].contains("\"src\":\"pds\""));
     assert!(lines[0].contains("\"drv\":\"Tobi\""));
     assert!(
@@ -234,14 +275,23 @@ fn writes_header_laps_then_compact_channels() {
         lines[0]
     );
     assert_eq!(lines[1], "[[1,0,40000000,0,null,1,1,\"out-in\"]]");
-    assert_eq!(
-        lines[2],
-        "{\"n\":\"Speed\",\"hz\":100,\"u\":\"km/h\",\"v\":[10,11,12.5,13]}"
-    );
-    assert_eq!(
-        lines[3],
-        "{\"n\":\"GPS Speed\",\"hz\":25,\"u\":\"m/s\",\"v\":[2.8]}"
-    );
+    for (i, line) in lines[2..].iter().enumerate() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            row["clk"],
+            acquisition::descriptor(&source.channels[i], false)
+        );
+        assert_eq!(
+            row["v"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect::<Vec<_>>(),
+            source.values[i]
+        );
+        assert_eq!(row["n"], source.channels[i].name);
+    }
 }
 
 #[test]
@@ -283,7 +333,7 @@ fn round_trip_preserves_alignment_and_values() {
     let mut bytes = Vec::new();
     write_jsonl_to(&source, &mut bytes).unwrap();
     let opened = JsonlRecording::from_bytes("tiny.jsonl", &bytes).unwrap();
-    assert_eq!(opened.quantum_ns(), 10_000_000);
+    assert_eq!(opened.quantum_ns(), 1);
     assert_eq!(opened.format(), "pds");
     assert_eq!(opened.identity().driver, "Tobi");
     assert_eq!(opened.channels().len(), 2);
@@ -614,15 +664,18 @@ fn fills_gaps_with_null_and_keeps_indexes() {
     let mut bytes = Vec::new();
     write_jsonl_to(&source, &mut bytes).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
-    assert!(text.contains("\"v\":[10,11,null,13]"));
+    assert!(text.contains("\"v\":[10,11,13]"));
     let opened = JsonlRecording::from_bytes("gap.jsonl", &bytes).unwrap();
+    assert_eq!(opened.sample_at(0, 20_000_000, true), None);
+    assert_eq!(opened.decode(0, 1, 0), 13.0);
     assert!(opened.decode(0, 0, 2).is_nan());
-    assert_eq!(opened.decode(0, 0, 3), 13.0);
-    assert_eq!(opened.sample_time_ns(0, 0, 2), 20_000_000);
+    assert!(opened.decode(0, usize::MAX, u64::MAX).is_nan());
+    assert_eq!(opened.sample_time_ns(0, 1, 0), 30_000_000);
+    assert_exact_acquisition(&source, &opened);
 }
 
 #[test]
-fn drops_irregular_channels() {
+fn retains_irregular_channels() {
     let mut source = tiny();
     source.channels.push(Channel {
         id: 3,
@@ -644,8 +697,8 @@ fn drops_irregular_channels() {
     let mut bytes = Vec::new();
     write_jsonl_to(&source, &mut bytes).unwrap();
     let opened = JsonlRecording::from_bytes("skip.jsonl", &bytes).unwrap();
-    assert_eq!(opened.channels().len(), 2);
-    assert!(opened.channels().iter().all(|ch| ch.name != "Beacon"));
+    assert_eq!(opened.channels().len(), 3);
+    assert_exact_acquisition(&source, &opened);
 }
 
 #[test]
@@ -1211,7 +1264,7 @@ fn rejects_folder_records() {
 }
 
 #[test]
-fn alignment_snaps_jittered_samples_to_the_nearest_slot() {
+fn acquisition_preserves_jittered_sample_stamps() {
     let period_ns = 10_000_000u64;
     // ±0.5 ms and ±3 ms of logger jitter both land every sample in its own
     // nearest slot; the old writer dropped the whole channel past 2 ms.
@@ -1228,7 +1281,7 @@ fn alignment_snaps_jittered_samples_to_the_nearest_slot() {
             .map(|ch| ch.name.as_str())
             .collect();
         assert_eq!(names, ["Speed", "GPS Speed"], "jitter_ns={jitter_ns}");
-        assert_eq!(opened.quantum_ns(), period_ns);
+        assert_eq!(opened.quantum_ns(), 1);
         assert_eq!(opened.origin_ns(), 0);
         assert_eq!(opened.duration_ns(), 40_000_000);
         assert_eq!(opened.channels()[0].sample_count, 4);
@@ -1237,7 +1290,10 @@ fn alignment_snaps_jittered_samples_to_the_nearest_slot() {
         assert_eq!(opened.decode(0, 0, 2), 12.5);
         assert_eq!(opened.decode(0, 0, 3), 13.0);
         for index in 0..4u64 {
-            assert_eq!(opened.sample_time_ns(0, 0, index), index * period_ns);
+            assert_eq!(
+                opened.sample_time_ns(0, 0, index),
+                source.sample_time_ns(0, 0, index)
+            );
         }
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("\"n\":\"Speed\""));
@@ -1246,7 +1302,7 @@ fn alignment_snaps_jittered_samples_to_the_nearest_slot() {
 }
 
 #[test]
-fn alignment_mixed_period_chunks_land_on_the_dominant_lattice() {
+fn acquisition_preserves_mixed_period_chunks() {
     let mut source = tiny();
     source.channels.push(Channel {
         id: 3,
@@ -1300,12 +1356,13 @@ fn alignment_mixed_period_chunks_land_on_the_dominant_lattice() {
         .unwrap();
     assert_eq!(opened.decode(beacon, 0, 0), 1.0);
     assert_eq!(opened.decode(beacon, 0, 2), 3.0);
-    assert_eq!(opened.decode(beacon, 0, 4), 4.0);
-    assert_eq!(opened.decode(beacon, 0, 6), 5.0);
-    assert_eq!(opened.quantum_ns(), 10_000_000);
+    assert_eq!(opened.decode(beacon, 1, 0), 4.0);
+    assert_eq!(opened.decode(beacon, 1, 1), 5.0);
+    assert_eq!(opened.quantum_ns(), 1);
+    assert_exact_acquisition(&source, &opened);
 }
 #[test]
-fn alignment_two_holes_fill_null_and_keep_indexes() {
+fn acquisition_keeps_two_holes_distinct_from_recorded_nulls() {
     let period_ns = 10_000_000u64;
     let t0_ns = 10_000_000u64;
     let mut source = tiny();
@@ -1338,31 +1395,23 @@ fn alignment_two_holes_fill_null_and_keep_indexes() {
 
     let (bytes, opened) = write_alignment_jsonl(&source);
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("\"v\":[10,11,null,13,null,15]"));
+    assert!(text.contains("\"v\":[10,11,13,15]"));
     assert!(text.contains("\"t0\":10000000"));
-    assert_eq!(opened.quantum_ns(), period_ns);
+    assert_eq!(opened.quantum_ns(), 1);
     assert_eq!(opened.origin_ns(), 0);
     assert_eq!(opened.channels()[0].name, "Speed");
-    assert_eq!(opened.channels()[0].sample_count, 6);
+    assert_eq!(opened.channels()[0].sample_count, 4);
     assert_eq!(opened.channels()[0].chunks[0].sample_period_ns, period_ns);
     assert_eq!(opened.channels()[0].chunks[0].time_base_ns, t0_ns);
-    let count = opened.channels()[0].sample_count;
-    for index in 0..count {
-        assert_eq!(
-            opened.sample_time_ns(0, 0, index),
-            t0_ns + index * period_ns
-        );
-    }
-    assert_eq!(opened.decode(0, 0, 0), 10.0);
-    assert_eq!(opened.decode(0, 0, 1), 11.0);
-    assert!(opened.decode(0, 0, 2).is_nan());
-    assert_eq!(opened.decode(0, 0, 3), 13.0);
-    assert!(opened.decode(0, 0, 4).is_nan());
-    assert_eq!(opened.decode(0, 0, 5), 15.0);
+    assert_exact_acquisition(&source, &opened);
+    assert_eq!(opened.sample_at(0, t0_ns + 2 * period_ns, true), None);
+    assert_eq!(opened.sample_at(0, t0_ns + 4 * period_ns, true), None);
+    assert_eq!(opened.decode(0, 1, 0), 13.0);
+    assert_eq!(opened.decode(0, 2, 0), 15.0);
 }
 
 #[test]
-fn alignment_snap_laps_and_spans_to_lattice() {
+fn acquisition_preserves_exact_laps_and_spans() {
     let quantum_ns = 10_000_000u64;
     let lap_cases = [
         (0, 40_000_000, 0, 40_000_000),
@@ -1439,30 +1488,30 @@ fn alignment_snap_laps_and_spans_to_lattice() {
         alignment_span("collapse", 12_000_000, 13_000_000),
     ];
     let (bytes, opened) = write_alignment_jsonl(&source);
-    assert_eq!(opened.quantum_ns(), quantum_ns);
+    assert_eq!(opened.quantum_ns(), 1);
     assert_eq!(opened.origin_ns(), 0);
-    assert_eq!(opened.metadata().laps[0].start_ns, 0);
-    assert_eq!(opened.metadata().laps[0].end_ns, 40_000_000);
-    assert_eq!(opened.metadata().laps[0].duration_ns, 40_000_000);
-    assert_eq!(opened.metadata().laps[1].start_ns, 10_000_000);
-    assert_eq!(opened.metadata().laps[1].end_ns, 20_000_000);
-    assert_eq!(opened.metadata().laps[1].duration_ns, 10_000_000);
+    assert_eq!(opened.metadata().laps[0].start_ns, 2_000_000);
+    assert_eq!(opened.metadata().laps[0].end_ns, 38_000_000);
+    assert_eq!(opened.metadata().laps[0].duration_ns, 36_000_000);
+    assert_eq!(opened.metadata().laps[1].start_ns, 12_000_000);
+    assert_eq!(opened.metadata().laps[1].end_ns, 13_000_000);
+    assert_eq!(opened.metadata().laps[1].duration_ns, 1_000_000);
     assert_eq!(opened.spans()[0].name, "near");
-    assert_eq!(opened.spans()[0].start_ns, 0);
-    assert_eq!(opened.spans()[0].end_ns, 20_000_000);
+    assert_eq!(opened.spans()[0].start_ns, 1_000_000);
+    assert_eq!(opened.spans()[0].end_ns, 22_000_000);
     assert_eq!(opened.spans()[1].name, "collapse");
-    assert_eq!(opened.spans()[1].start_ns, 10_000_000);
-    assert_eq!(opened.spans()[1].end_ns, 20_000_000);
+    assert_eq!(opened.spans()[1].start_ns, 12_000_000);
+    assert_eq!(opened.spans()[1].end_ns, 13_000_000);
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains(
-        "[[1,0,40000000,0,null,1,1,\"out\"],[2,10000000,20000000,1,null,1,2,\"flying\"]]"
+        "[[1,2000000,38000000,0,null,1,1,\"out\"],[2,12000000,13000000,1,null,1,2,\"flying\"]]"
     ));
-    assert!(text.contains("\"s\":0,\"e\":20000000"));
-    assert!(text.contains("\"s\":10000000,\"e\":20000000"));
+    assert!(text.contains("\"s\":1000000,\"e\":22000000"));
+    assert!(text.contains("\"s\":12000000,\"e\":13000000"));
 }
 
 #[test]
-fn alignment_snap_up_duration_to_lattice() {
+fn acquisition_preserves_exact_duration() {
     let quantum_ns = 10_000_000u64;
     let cases = [
         (0, 0),
@@ -1480,13 +1529,13 @@ fn alignment_snap_up_duration_to_lattice() {
     source.channels[0].duration_ns = 45_000_000;
     source.laps.clear();
     let (bytes, opened) = write_alignment_jsonl(&source);
-    assert_eq!(opened.quantum_ns(), quantum_ns);
+    assert_eq!(opened.quantum_ns(), 1);
     assert_eq!(opened.origin_ns(), 0);
-    assert_eq!(opened.duration_ns(), 50_000_000);
+    assert_eq!(opened.duration_ns(), 45_000_000);
     assert_eq!(opened.channels()[0].name, "Speed");
     assert_eq!(opened.channels()[0].sample_count, 4);
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("\"dur\":50000000"));
+    assert!(text.contains("\"dur\":45000000"));
 }
 
 /// The header line alone answers `FileMetadata` and the channel directory.
@@ -1693,7 +1742,7 @@ fn extra_metadata_round_trip_preserves_native_identity_and_clocks() {
         write_jsonl_to(&opened, &mut rewritten).unwrap();
         let header: serde_json::Value =
             serde_json::from_slice(rewritten.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
-        assert_eq!(header["mtj"], 1);
+        assert_eq!(header["mtj"], JSONL_VERSION);
         assert_eq!(header["drv"], source.identity.driver);
         assert_eq!(header["ven"], source.identity.venue);
         assert_eq!(header["ses"], source.identity.session);
@@ -1790,5 +1839,169 @@ fn extra_metadata_must_be_an_object() {
                 .to_string()
                 .contains("header meta must be a JSON object"));
         }
+    }
+}
+
+#[test]
+fn acquisition_keeps_float_discrete_states_and_colliding_stamps() {
+    let mut source = tiny();
+    source.channels[0].name = "Gear".into();
+    source.values[0] = vec![1.0, 2.0, 3.0, 4.0];
+    source.sample_times = vec![vec![0, 5_000_000, 5_000_000, 35_000_000]];
+    let (_, opened) = write_alignment_jsonl(&source);
+    assert_exact_acquisition(&source, &opened);
+    assert_eq!(
+        opened.sample_at(0, 15_000_000, true),
+        source.sample_at(0, 15_000_000, true)
+    );
+    assert_eq!(opened.decode(0, 0, 1), 2.0);
+    assert_eq!(opened.decode(0, 0, 2), 3.0);
+}
+#[test]
+fn acquisition_keeps_binary64_values_bit_exact() {
+    let mut source = tiny();
+    source.values[0] = (1..2048u64)
+        .map(|i| f64::from_bits(i.wrapping_mul(0x9e3779b97f4a7c15)))
+        .filter(|v| v.is_finite())
+        .collect();
+    let count = source.values[0].len() as u64;
+    source.channels[0].sample_count = count;
+    source.channels[0].chunks[0].sample_count = count;
+    source.channels[0].duration_ns = count * 10_000_000;
+    let (_, opened) = write_alignment_jsonl(&source);
+    for (i, v) in source.values[0].iter().enumerate() {
+        assert_eq!(opened.decode(0, 0, i as u64).to_bits(), v.to_bits());
+    }
+}
+#[test]
+fn acquisition_preserves_nan_empty_scalar_and_unit_provenance() {
+    for ty in [
+        SampleType::I8,
+        SampleType::U8,
+        SampleType::I16,
+        SampleType::U16,
+        SampleType::I32,
+        SampleType::U32,
+        SampleType::F32,
+        SampleType::F64,
+    ] {
+        let mut source = tiny();
+        source.channels[0].sample_type = ty;
+        source.channels[0].unit_source = UnitSource::SpecDefault;
+        source.values[0][1] = f64::NAN;
+        source.channels.push(channel("unrecorded", "", 1, 0, 0));
+        source.values.push(vec![]);
+        let (_, opened) = write_alignment_jsonl(&source);
+        assert_exact_acquisition(&source, &opened);
+        assert!(opened.decode(0, 0, 1).is_nan());
+        assert_eq!(opened.channels()[2].sample_count, 0);
+    }
+}
+#[test]
+fn acquisition_nan_is_not_an_absent_interval_and_lap_nanoseconds_survive() {
+    let mut source = tiny();
+    source.values[0][1] = f64::NAN;
+    source.laps[0].end_ns = 39_999_997;
+    source.laps[0].duration_ns = 39_999_997;
+    source.channels[0].duration_ns = 39_999_999;
+    let (_, opened) = write_alignment_jsonl(&source);
+    assert_exact_acquisition(&source, &opened);
+    assert!(opened.sample_at(0, 10_000_000, false).unwrap().is_nan());
+    assert_eq!(opened.metadata().laps[0].end_ns, 39_999_997);
+    assert_eq!(opened.channels()[0].duration_ns, 39_999_999);
+}
+#[test]
+fn acquisition_header_is_sufficient_without_sample_or_timestamp_parsing() {
+    let mut source = tiny();
+    source.sample_times = vec![vec![1, 10_000_002, 20_000_003, 30_000_004]];
+    source.laps[0].kind = LapKind::OutIn;
+    source.laps[0].stint = 1;
+    let (bytes, full) = write_alignment_jsonl(&source);
+    let text = String::from_utf8(bytes).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("header.telemetry");
+    let head = text.lines().take(2).collect::<Vec<_>>().join("\n");
+    std::fs::write(&file, format!("{head}\n{{bad clock/sample body\n")).unwrap();
+    let header = JsonlRecording::read_header_channels(&file)
+        .unwrap()
+        .unwrap();
+    assert!(header
+        .iter()
+        .zip(full.channels())
+        .all(|(a, b)| acquisition::same(a, b)));
+    assert_eq!(
+        JsonlRecording::read_header_metadata(&file)
+            .unwrap()
+            .unwrap()
+            .laps,
+        full.metadata().laps
+    );
+    assert!(JsonlRecording::open(&file).is_err());
+}
+#[test]
+fn acquisition_rejects_corrupt_clocks_stamps_and_header_disagreements() {
+    let mut source = tiny();
+    source.sample_times = vec![vec![1, 10_000_002, 20_000_003, 30_000_004]];
+    let (bytes, _) = write_alignment_jsonl(&source);
+    let text = String::from_utf8(bytes).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for (key, value) in [
+        ("ts", serde_json::json!([1, 2])),
+        ("ts", serde_json::json!([1, 3, 2, 4])),
+        ("ts", serde_json::json!([1, 2, -1, 4])),
+        ("ts", serde_json::Value::Null),
+        ("clk", serde_json::json!({})),
+    ] {
+        let mut bad = rows.clone();
+        bad[2][key] = value;
+        let bytes = bad
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            JsonlRecording::from_bytes("bad", bytes.as_bytes()).is_err(),
+            "{key}"
+        );
+    }
+    for field in ["ty", "dur", "explicit", "runs", "us"] {
+        let mut bad = rows.clone();
+        bad[0]["ch"][0][5][field] = match field {
+            "ty" => serde_json::json!(7),
+            "dur" => serde_json::json!(3),
+            "explicit" => serde_json::json!(false),
+            "runs" => serde_json::json!([[0, 1, 4]]),
+            _ => serde_json::json!("unknown"),
+        };
+        // Tiny is F64 already: change to another valid scalar.
+        if field == "ty" {
+            bad[0]["ch"][0][5][field] = serde_json::json!(6);
+        }
+        let bytes = bad
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            JsonlRecording::from_bytes("mismatch", bytes.as_bytes()).is_err(),
+            "{field}"
+        );
+    }
+    for runs in [
+        serde_json::json!([[0, u64::MAX, 4]]),
+        serde_json::json!([[0, 1, 3]]),
+        serde_json::json!([[2, 1, 2], [1, 1, 2]]),
+    ] {
+        let mut bad = rows.clone();
+        bad[2]["clk"]["runs"] = runs;
+        let bytes = bad
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(JsonlRecording::from_bytes("runs", bytes.as_bytes()).is_err());
     }
 }

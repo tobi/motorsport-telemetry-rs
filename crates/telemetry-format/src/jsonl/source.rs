@@ -73,15 +73,30 @@ impl TelemetrySource for JsonlRecording {
         &self.channels
     }
 
-    fn decode(&self, channel_index: usize, _chunk_index: usize, local_index: u64) -> f64 {
-        let local = local_index as usize;
+    fn decode(&self, channel_index: usize, chunk_index: usize, local_index: u64) -> f64 {
+        let local = self
+            .channels
+            .get(channel_index)
+            .and_then(|c| c.chunks.get(chunk_index))
+            .filter(|c| local_index < c.sample_count)
+            .and_then(|c| c.sample_base.checked_add(local_index))
+            .and_then(|n| usize::try_from(n).ok());
         self.values
             .get(channel_index)
-            .and_then(|values| values.get(local))
+            .and_then(|values| local.and_then(|i| values.get(i)))
             .copied()
             .unwrap_or(f64::NAN)
     }
 
+    fn sample_times(&self, index: usize) -> motorsport_telemetry_core::SampleTimes<'_> {
+        self.sample_times
+            .get(index)
+            .and_then(Option::as_deref)
+            .map_or(
+                motorsport_telemetry_core::SampleTimes::Grid,
+                motorsport_telemetry_core::SampleTimes::Explicit,
+            )
+    }
     fn applied_passes(&self) -> &[AppliedPass] {
         &self.passes
     }

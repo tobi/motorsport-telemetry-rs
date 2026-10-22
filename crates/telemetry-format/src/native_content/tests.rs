@@ -58,7 +58,7 @@ fn unknown_large_numbers_and_float_lexemes_are_not_rounded_or_normalized() {
 fn unsupported_ambiguous_or_malformed_envelopes_do_not_establish_identity() {
     for document in [
         "{}\n{}\n",
-        "{\"mtj\":2}\n{}\n",
+        "{\"mtj\":999}\n{}\n",
         "{\"mtx\":1}\n{}\n",
         "{\"mtj\":1,\"mtx\":1}\n{}\n",
         "{\"mtj\":1,\"mtj\":1}\n{}\n",

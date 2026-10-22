@@ -215,6 +215,8 @@ def validate_header(obj: dict, line: int, errors: list[str]) -> tuple[int, int, 
 
 
 def validate_channel(obj: dict, line: int, q: int, o: int, dur: int, names: set[str], errors: list[str]):
+    if "clk" in obj or "ts" in obj:
+        errors.append(error(line, "MTX 1 cannot contain acquisition clk or ts"))
     name = obj.get("n")
     if not isinstance(name, str) or not name:
         errors.append(error(line, "channel is missing n"))
