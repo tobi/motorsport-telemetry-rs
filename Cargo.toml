@@ -37,7 +37,7 @@ serde_json = "1"
 serde_yaml = "0.9"
 globset = "=0.4.16" # newer releases require Rust 1.88
 jiff = "0.2"
-blake3 = "=1.5.5"
+blake3 = ">=1.5.5, <2" # the lock holds 1.5.5 for this workspace (newer releases need a newer Rust); consumers such as Bevy 0.20 need 1.8
 thiserror = "2"
 tempfile = "=3.15.0"
 zstd = "0.13"
