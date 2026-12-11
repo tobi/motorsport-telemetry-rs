@@ -31,11 +31,16 @@ use std::sync::OnceLock;
 use telemetry_format::{is_jsonl_path, JsonlRecording};
 use thiserror::Error;
 
+mod merge;
 mod track_audit;
 mod track_metadata;
 mod video_links;
 #[cfg(not(target_os = "emscripten"))]
 mod video_media;
+pub use merge::{
+    align_sources, merge_sources, AlignmentReport, ChannelMergePolicy, MergeError, MergeOptions,
+    MergedSource,
+};
 pub use motorsport_telemetry_core::{driver_name_for_id, MetadataMap};
 pub use track_audit::{audit_track, TrackAuditOptions, TrackAuditReport, TrackFinding};
 pub use track_metadata::{
@@ -540,12 +545,12 @@ pub trait SourceExt: TelemetrySource {
     /// `layout.footprint_exceeds_file` check.
     ///
     /// That footprint check compares the sum of every channel's claimed
-    /// sample bytes to the file length, so it is only meaningful for binary
+    /// sample bytes to the file length, so it is only meaningful for raw binary
     /// formats where decoded samples correspond one-to-one to packed file
-    /// bytes: Pi/Cosworth PDS, `MoTeC` LD, and native `.telemetry`. VBO and
-    /// JSONL are text (a sample is many bytes of text, not `byte_width`), and
-    /// `AiM` `aimd` expands one GPS packet into many channels, so their file
-    /// length bears no relation to the decoded footprint. For those formats
+    /// bytes: Pi/Cosworth PDS and `MoTeC` LD. VBO and MTJ/JSONL (`.telemetry`,
+    /// `.telemetry.jsonl`, plain or zstd-compressed) have no 1:1 relation
+    /// between compressed/text file length and decoded sample bytes, and `AiM`
+    /// `aimd` expands one GPS packet into many channels. For those formats
     /// `file_len` is left `None` and the footprint check is skipped, as if
     /// [`validate_source`](motorsport_telemetry_core::validate::validate_source)
     /// had been called directly.
@@ -553,7 +558,7 @@ pub trait SourceExt: TelemetrySource {
         let mut combined = Diagnostics::new();
         combined.extend(self.diagnostics().iter().cloned());
         let mut options = ValidateOptions::default();
-        if matches!(self.format(), "pds" | "motec" | "telemetry") {
+        if matches!(self.format(), "pds" | "motec") && !is_mtj_backing_file(self.path()) {
             options.file_len = fs::metadata(self.path()).ok().map(|meta| meta.len());
         }
         combined.append(validate_source_with(&self, options));
@@ -562,6 +567,27 @@ pub trait SourceExt: TelemetrySource {
 }
 
 impl<T: TelemetrySource + ?Sized> SourceExt for T {}
+
+/// Returns `true` when `path` is backed by a JSONL/MTJ file (plain UTF-8 or
+/// zstd-compressed `.telemetry`), whose on-disk size has no 1:1 relation to
+/// decoded binary sample bytes.
+fn is_mtj_backing_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if is_jsonl_path(path) || lower.ends_with(".telemetry") {
+        return true;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    let Ok(n) = file.read(&mut magic) else {
+        return false;
+    };
+    if n >= 4 && magic == [0x28, 0xb5, 0x2f, 0xfd] {
+        return true;
+    }
+    n >= 1 && magic[0] == b'{'
+}
 
 /// Channel indexes selected for the facade's format-neutral signal roles.
 ///
@@ -1536,5 +1562,14 @@ mod tests {
         assert!((latitude - 31.318_328_833_333_335).abs() < 1e-12);
         assert!((longitude - -0.974_879_5).abs() < 1e-12);
         assert_eq!(packed_coordinate(3190.0, 90.0, false), None);
+    }
+
+    #[test]
+    fn mtj_backing_files_skip_binary_footprint_check() {
+        assert!(is_mtj_backing_file("/tmp/run.telemetry"));
+        assert!(is_mtj_backing_file("/tmp/run.telemetry.jsonl"));
+        assert!(is_mtj_backing_file("/tmp/run.telemetry.jsonl.zstd"));
+        assert!(!is_mtj_backing_file("/tmp/nonexistent.pds"));
+        assert!(!is_mtj_backing_file("/tmp/nonexistent.ld"));
     }
 }

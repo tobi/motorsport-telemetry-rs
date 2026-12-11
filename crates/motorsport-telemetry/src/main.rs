@@ -10,7 +10,8 @@ use motorsport_telemetry::motorsport_telemetry_core::{
     names, Diagnostic, Diagnostics, FileMetadata, Severity, SourceIdentity, TelemetrySource,
 };
 use motorsport_telemetry::{
-    open_metadata_with_options, open_with_options, verify_with, OpenOptions, SourceExt,
+    align_sources, merge_sources, open_metadata_with_options, open_with_options, verify_with,
+    AlignmentReport, ChannelMergePolicy, MergeError, MergeOptions, OpenOptions, SourceExt,
     TelemetryError, TelemetryFile, TrackAuditOptions, VerifyError, VerifyKind, VerifyReport,
 };
 use serde_json::json;
@@ -36,6 +37,8 @@ Commands:
   inspect    Print laps, track, video, identity, and diagnostics
              for a file or every matching recording under a folder
   convert    Write .telemetry (zstd MTJ, default) or JSONL by suffix
+  merge      Signal-align and merge a secondary recording (GPS/video/UTC)
+             into a primary recording
   verify     Check .telemetry / .telemetry.jsonl /
              .zstd and flag decode faults
 
@@ -133,6 +136,36 @@ Examples:
   motorsport-telemetry convert run.pds weekend.telemetry.jsonl
   motorsport-telemetry convert run.pds weekend.telemetry.jsonl.zstd
   motorsport-telemetry convert run.pds overlay.telemetry.ext.jsonl
+";
+
+const MERGE_HELP: &str = "\
+Usage: motorsport-telemetry merge [options] <primary> <secondary> [output]
+
+Signal-align <secondary> onto <primary>'s timeline using shared driving
+channels (fitting offset + linear clock skew), transfer missing channels
+(such as GPS), attach affine-synced video linkage (vf + vmap), recover
+GPS-locked UTC when primary lacks one, and write a merged .telemetry file.
+
+Arguments:
+  <primary>            Authoritative recording (owns timeline, laps, channels)
+  <secondary>          Secondary recording (e.g. AiM SmartyCam MP4 with GPS/video)
+  [output]             Destination. Default: <primary-stem>.merged.telemetry
+                       next to the primary file
+
+Options:
+  --dry-run            Align and validate only; write no output file
+  --json               Machine-readable JSON output
+  --gps-only           Only copy GPS channels from secondary
+  --all-secondary      Copy all non-empty secondary channels missing in primary
+  --no-passes          Do not run the standard processing-pass registry
+  --root-path <path>   Load TRACK.yml from this ancestor through the input folder
+  --ignore-track-yml   Ignore external TRACK.yml metadata
+  -h, --help           Show this help
+
+Examples:
+  motorsport-telemetry merge --dry-run --json run.pds run.MP4
+  motorsport-telemetry merge run.pds run.MP4 merged.telemetry
+  motorsport-telemetry merge --gps-only run.pds run.MP4
 ";
 
 const VERIFY_HELP: &str = "\
@@ -255,6 +288,38 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        Ok(Command::Merge {
+            primary,
+            secondary,
+            output,
+            dry_run,
+            json,
+            policy,
+            no_passes,
+            root_path,
+            ignore_track_yml,
+        }) => {
+            let open_opts = OpenOptions {
+                root_path,
+                ignore_track_yml,
+            };
+            let merge_opts = MergeOptions {
+                channel_policy: policy,
+                ..MergeOptions::default()
+            };
+            if let Err(code) = run_merge(
+                &primary,
+                &secondary,
+                output.as_deref(),
+                dry_run,
+                json,
+                no_passes,
+                &open_opts,
+                &merge_opts,
+            ) {
+                std::process::exit(code);
+            }
+        }
         Ok(Command::Verify {
             paths,
             options,
@@ -350,6 +415,7 @@ fn help_text(topic: HelpTopic) -> &'static str {
         HelpTopic::Root => USAGE,
         HelpTopic::Inspect => INSPECT_HELP,
         HelpTopic::Convert => CONVERT_HELP,
+        HelpTopic::Merge => MERGE_HELP,
         HelpTopic::Verify => VERIFY_HELP,
     }
 }
@@ -359,6 +425,7 @@ enum HelpTopic {
     Root,
     Inspect,
     Convert,
+    Merge,
     Verify,
 }
 
@@ -379,6 +446,17 @@ enum Command {
         input: PathBuf,
         output: Option<PathBuf>,
         passes: PassMode,
+        root_path: Option<PathBuf>,
+        ignore_track_yml: bool,
+    },
+    Merge {
+        primary: PathBuf,
+        secondary: PathBuf,
+        output: Option<PathBuf>,
+        dry_run: bool,
+        json: bool,
+        policy: ChannelMergePolicy,
+        no_passes: bool,
         root_path: Option<PathBuf>,
         ignore_track_yml: bool,
     },
@@ -417,10 +495,11 @@ fn arguments(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         "help" => parse_help_topic(args),
         "inspect" => parse_inspect(args),
         "convert" => parse_convert(args),
+        "merge" => parse_merge(args),
         "verify" => parse_verify(args),
         other if other.starts_with('-') => Err(format!("unknown option {other}")),
         other => Err(format!(
-            "unknown command {other} (try inspect, convert, or verify)"
+            "unknown command {other} (try inspect, convert, merge, or verify)"
         )),
     }
 }
@@ -437,6 +516,7 @@ fn parse_help_topic(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         topic = match name.as_ref() {
             "inspect" => HelpTopic::Inspect,
             "convert" => HelpTopic::Convert,
+            "merge" => HelpTopic::Merge,
             "verify" => HelpTopic::Verify,
             other => return Err(format!("no help topic {other}")),
         };
@@ -539,6 +619,75 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
         }),
         [] => Err("convert is missing an input file".into()),
         _ => Err("convert expects <input> [output]".into()),
+    }
+}
+
+fn parse_merge(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut positional = Vec::new();
+    let mut dry_run = false;
+    let mut json = false;
+    let mut policy = ChannelMergePolicy::MissingNonDiagnostic;
+    let mut no_passes = false;
+    let mut options = OpenOptions::default();
+    let mut args = args.into_iter();
+    while let Some(argument) = args.next() {
+        if argument == "-h" || argument == "--help" {
+            return Ok(Command::Help {
+                topic: HelpTopic::Merge,
+            });
+        }
+        if argument == "--dry-run" {
+            dry_run = true;
+            continue;
+        }
+        if argument == "--json" {
+            json = true;
+            continue;
+        }
+        if argument == "--gps-only" {
+            policy = ChannelMergePolicy::GpsOnly;
+            continue;
+        }
+        if argument == "--all-secondary" {
+            policy = ChannelMergePolicy::AllMissing;
+            continue;
+        }
+        if argument == "--no-passes" {
+            no_passes = true;
+            continue;
+        }
+        if parse_open_option(&argument, &mut args, &mut options)? {
+            continue;
+        }
+        if argument.to_string_lossy().starts_with('-') {
+            return Err(format!("unknown option {}", argument.to_string_lossy()));
+        }
+        positional.push(PathBuf::from(argument));
+    }
+    match positional.as_slice() {
+        [primary, secondary] => Ok(Command::Merge {
+            primary: primary.clone(),
+            secondary: secondary.clone(),
+            output: None,
+            dry_run,
+            json,
+            policy,
+            no_passes,
+            root_path: options.root_path,
+            ignore_track_yml: options.ignore_track_yml,
+        }),
+        [primary, secondary, output] => Ok(Command::Merge {
+            primary: primary.clone(),
+            secondary: secondary.clone(),
+            output: Some(output.clone()),
+            dry_run,
+            json,
+            policy,
+            no_passes,
+            root_path: options.root_path,
+            ignore_track_yml: options.ignore_track_yml,
+        }),
+        _ => Err("merge expects <primary> <secondary> [output]".into()),
     }
 }
 
@@ -909,6 +1058,198 @@ fn convert(
         }
     }
     Ok(dest)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "CLI merge command forwards parsed flags cleanly"
+)]
+fn run_merge(
+    primary_path: &Path,
+    secondary_path: &Path,
+    output: Option<&Path>,
+    dry_run: bool,
+    as_json: bool,
+    no_passes: bool,
+    open_opts: &OpenOptions,
+    merge_opts: &MergeOptions,
+) -> Result<(), i32> {
+    let primary = match open_with_options(primary_path, open_opts) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("motorsport-telemetry: primary: {error}");
+            return Err(1);
+        }
+    };
+    let secondary = match open_with_options(secondary_path, open_opts) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("motorsport-telemetry: secondary: {error}");
+            return Err(1);
+        }
+    };
+
+    if dry_run {
+        match align_sources(&primary, &secondary, merge_opts) {
+            Ok(report) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report.to_json())
+                            .unwrap_or_else(|_| report.to_json().to_string())
+                    );
+                } else {
+                    print_alignment_report(primary_path, secondary_path, &report);
+                }
+                return if report.matched { Ok(()) } else { Err(1) };
+            }
+            Err(error) => {
+                if as_json {
+                    let payload = json!({
+                        "matched": false,
+                        "rejection_reason": error.to_string(),
+                    });
+                    println!("{payload}");
+                } else {
+                    eprintln!("motorsport-telemetry: {error}");
+                }
+                return Err(1);
+            }
+        }
+    }
+
+    let merged = match merge_sources(primary, &secondary, merge_opts) {
+        Ok(merged) => merged,
+        Err(MergeError::Mismatch { report, .. }) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report.to_json())
+                        .unwrap_or_else(|_| report.to_json().to_string())
+                );
+            } else {
+                print_alignment_report(primary_path, secondary_path, &report);
+            }
+            return Err(1);
+        }
+        Err(error) => {
+            if as_json {
+                let payload = json!({
+                    "matched": false,
+                    "rejection_reason": error.to_string(),
+                });
+                println!("{payload}");
+            } else {
+                eprintln!("motorsport-telemetry: {error}");
+            }
+            return Err(1);
+        }
+    };
+
+    let dest = output.map_or_else(|| default_merged_dest(primary_path), Path::to_path_buf);
+    let write_result = if no_passes {
+        write_converted(&merged, &dest)
+    } else {
+        match apply_registry(&merged) {
+            Ok((passed, reports)) => {
+                if !as_json {
+                    for report in &reports {
+                        match &report.outcome {
+                            PassOutcome::Applied { outputs } => {
+                                eprintln!(
+                                    "{} applied \u{2192} {}",
+                                    report.label(),
+                                    outputs.join(", ")
+                                );
+                            }
+                            PassOutcome::Skipped { reason } => {
+                                eprintln!("{} skipped \u{2014} {reason}", report.label());
+                            }
+                        }
+                    }
+                }
+                write_converted(&passed, &dest)
+            }
+            Err(error) => Err(TelemetryError::Unsupported(error.to_string())),
+        }
+    };
+
+    if let Err(error) = write_result {
+        eprintln!("motorsport-telemetry: {error}");
+        return Err(1);
+    }
+
+    if as_json {
+        let mut obj = merged.alignment().to_json();
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("output".to_owned(), json!(dest.display().to_string()));
+            map.insert("added_channels".to_owned(), json!(merged.added_channels()));
+            map.insert("utc_start_ns".to_owned(), json!(merged.utc_start_ns()));
+            map.insert("timezone".to_owned(), json!(merged.timezone()));
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&obj).unwrap_or_else(|_| obj.to_string())
+        );
+    } else {
+        println!("{}", dest.display());
+    }
+    Ok(())
+}
+
+fn print_alignment_report(primary: &Path, secondary: &Path, report: &AlignmentReport) {
+    println!("primary:   {}", primary.display());
+    println!("secondary: {}", secondary.display());
+    println!(
+        "status:    {}",
+        if report.matched {
+            "MATCHED"
+        } else {
+            "REJECTED"
+        }
+    );
+    if let Some(reason) = &report.rejection_reason {
+        println!("reason:    {reason}");
+    }
+    println!(
+        "offset:    {:+.4} s ({} ns)",
+        report.offset_ns as f64 / 1e9,
+        report.offset_ns
+    );
+    println!("skew:      {:+.2} ppm", report.rate_ppm);
+    println!(
+        "residual:  rms {:.2} ms, max {:.2} ms ({}/{} windows, mean corr {:.4})",
+        report.rms_residual_ms,
+        report.max_residual_ms,
+        report.inlier_windows,
+        report.total_windows,
+        report.mean_window_corr
+    );
+    println!("overlap:   {:.1} s", report.overlap_ns as f64 / 1e9);
+    println!("signals:   {}", report.signals_used.join(", "));
+    println!(
+        "channels:  {} to add ({})",
+        report.planned_channels.len(),
+        if report.planned_channels.is_empty() {
+            "none".to_owned()
+        } else {
+            report.planned_channels.join(", ")
+        }
+    );
+    println!(
+        "recovery:  utc={} video={}",
+        report.will_recover_utc, report.will_link_video
+    );
+}
+
+fn default_merged_dest(src: &Path) -> PathBuf {
+    let mut dest = src.to_path_buf();
+    let stem = src
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("recording");
+    dest.set_file_name(format!("{stem}.merged.telemetry"));
+    dest
 }
 
 fn write_converted(source: &dyn TelemetrySource, dest: &Path) -> Result<(), TelemetryError> {
