@@ -1,4 +1,6 @@
 /target/
+/result
+/result-*
 /.pi/
 .DS_Store
 __pycache__/

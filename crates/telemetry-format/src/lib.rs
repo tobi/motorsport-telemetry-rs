@@ -113,15 +113,20 @@ mod tests {
         // `uv run --with jsonschema` so the Draft 2020-12 checks always run
         // instead of being skipped when the package is missing. `--no-config`
         // ignores user/project uv config (private indexes); UV_* env vars
-        // still apply.
+        // still apply. Offline builds (e.g. Nix sandboxes) can point
+        // `MTX_PYTHON` at a Python interpreter with `jsonschema` installed.
         let validate = |arg: &std::path::Path| {
-            let out = std::process::Command::new("uv")
-                .args(["run", "--quiet", "--no-config", "--with", "jsonschema"])
-                .arg("python")
-                .arg(&script)
-                .arg(arg)
-                .output()
-                .expect("uv (https://docs.astral.sh/uv/) is required to run this test");
+            let mut cmd = if let Ok(python) = std::env::var("MTX_PYTHON") {
+                std::process::Command::new(python)
+            } else {
+                let mut uv = std::process::Command::new("uv");
+                uv.args(["run", "--quiet", "--no-config", "--with", "jsonschema"])
+                    .arg("python");
+                uv
+            };
+            let out = cmd.arg(&script).arg(arg).output().expect(
+                "uv (https://docs.astral.sh/uv/) or MTX_PYTHON is required to run this test",
+            );
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
