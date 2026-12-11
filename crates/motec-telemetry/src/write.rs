@@ -281,7 +281,7 @@ fn flatten(
         ));
     }
     // LD encodes the rate as an integer Hz in a u16.
-    if 1_000_000_000u64 % period != 0 {
+    if !1_000_000_000u64.is_multiple_of(period) {
         return Err(channel_error(
             name,
             format!("sample period {period} ns is not an integer frequency"),

@@ -504,7 +504,7 @@ fn validate_layout(entries: &[DirEntry], file_size: usize) -> Option<Layout> {
         }
         let span = (next.offset - chunks.offset) as usize;
         let plausible = |count: u32| -> Option<usize> {
-            if count == 0 || span % count as usize != 0 {
+            if count == 0 || !span.is_multiple_of(count as usize) {
                 return None;
             }
             let width = span / count as usize;
@@ -1619,7 +1619,9 @@ mod tests {
             let record = &mut data[slot..slot + stride];
             match index * 4 / declared {
                 0 | 1 => record
-                    .chunks_exact_mut(2)
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
                     .for_each(|b| b.copy_from_slice(&[0x10, 0x27])),
                 2 => record.iter_mut().enumerate().for_each(|(i, b)| {
                     *b = [0x38, 0xff, 0x64, 0x00, 0xdc, 0xff, 0xd4, 0xfb][i % 8];

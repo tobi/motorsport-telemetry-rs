@@ -1460,7 +1460,10 @@ mod tests {
         // direction from the first mark to the second.
         let width = ((gate[1].0 - gate[0].0).powi(2) + (gate[1].1 - gate[0].1).powi(2)).sqrt();
         assert!((width - 2.0 * GATE_HALF_WIDTH_M).abs() < 1e-9);
-        let centre = ((gate[0].0 + gate[1].0) / 2.0, (gate[0].1 + gate[1].1) / 2.0);
+        let centre = (
+            f64::midpoint(gate[0].0, gate[1].0),
+            f64::midpoint(gate[0].1, gate[1].1),
+        );
         assert!(centre.0.abs() < 1e-9 && centre.1.abs() < 1e-9);
         let travel = local_metres(marks[1], marks[0]);
         let along = (gate[1].0 - gate[0].0, gate[1].1 - gate[0].1);

@@ -106,46 +106,135 @@ mod tests {
         assert!(schema.contains("360000000"));
     }
 
+    fn has_insignificant_json_ws(line: &str) -> bool {
+        let mut in_string = false;
+        let mut escape = false;
+        for ch in line.chars() {
+            if in_string {
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_string = true;
+            } else if ch == ' ' || ch == '\t' {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn validate_against_def(
+        defs: &serde_json::Value,
+        def_name: &str,
+        instance: &serde_json::Value,
+        context: &str,
+    ) {
+        let subschema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": defs,
+            "$ref": format!("#/$defs/{def_name}"),
+        });
+        let mut schemas = boon::Schemas::new();
+        let mut compiler = boon::Compiler::new();
+        compiler
+            .add_resource("telemetry.schema.json", subschema)
+            .unwrap_or_else(|err| panic!("add schema resource for $defs.{def_name}: {err}"));
+        let sch_index = compiler
+            .compile("telemetry.schema.json", &mut schemas)
+            .unwrap_or_else(|err| panic!("compile $defs.{def_name}: {err}"));
+        if let Err(err) = schemas.validate(instance, sch_index) {
+            panic!("{context} failed Draft 2020-12 validation against $defs.{def_name}:\n{err:#}");
+        }
+    }
+
     #[test]
     fn mtx_example_sidecars_validate() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let script = root.join("scripts/validate-mtx.py");
-        // `uv run --with jsonschema` so the Draft 2020-12 checks always run
-        // instead of being skipped when the package is missing. `--no-config`
-        // ignores user/project uv config (private indexes); UV_* env vars
-        // still apply. Offline builds (e.g. Nix sandboxes) can point
-        // `MTX_PYTHON` at a Python interpreter with `jsonschema` installed.
-        let validate = |arg: &std::path::Path| {
-            let mut cmd = if let Ok(python) = std::env::var("MTX_PYTHON") {
-                std::process::Command::new(python)
-            } else {
-                let mut uv = std::process::Command::new("uv");
-                uv.args(["run", "--quiet", "--no-config", "--with", "jsonschema"])
-                    .arg("python");
-                uv
+        let schema_path = root.join("../../telemetry.schema.json");
+        let schema_text = std::fs::read_to_string(&schema_path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", schema_path.display()));
+        let schema: serde_json::Value = serde_json::from_str(&schema_text)
+            .unwrap_or_else(|err| panic!("parse {}: {err}", schema_path.display()));
+        let defs = schema
+            .get("$defs")
+            .expect("telemetry.schema.json must define $defs");
+
+        // Self-check: validate every $defs.*.examples[] entry against its own definition.
+        for (name, spec) in defs.as_object().expect("$defs must be an object") {
+            let Some(examples) = spec.get("examples").and_then(serde_json::Value::as_array) else {
+                continue;
             };
-            let out = cmd.arg(&script).arg(arg).output().expect(
-                "uv (https://docs.astral.sh/uv/) or MTX_PYTHON is required to run this test",
-            );
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                out.status.success(),
-                "validate-mtx.py {} failed:\n{stdout}{stderr}",
-                arg.display()
-            );
-            assert!(
-                !stdout.contains("install jsonschema"),
-                "jsonschema checks were skipped:\n{stdout}"
-            );
-        };
+            for (index, example) in examples.iter().enumerate() {
+                validate_against_def(
+                    defs,
+                    name,
+                    example,
+                    &format!("$defs.{name}.examples[{index}]"),
+                );
+            }
+        }
+
+        // Validate each MTX example sidecar against the Draft 2020-12 schema,
+        // compact JSONL rules, and the native JsonlRecording sidecar parser.
         for name in [
             "sebring-lmp2.telemetry.ext.jsonl",
             "multi-folder.telemetry.ext.jsonl",
         ] {
-            validate(&root.join("schema/examples").join(name));
+            let path = root.join("schema/examples").join(name);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+            assert!(
+                !text.starts_with('\u{feff}'),
+                "{name}: UTF-8 BOM is not allowed"
+            );
+            assert!(
+                text.ends_with('\n'),
+                "{name}: document must end with a trailing LF"
+            );
+
+            let lines: Vec<&str> = text.lines().collect();
+            assert!(!lines.is_empty(), "{name}: empty document");
+
+            for (idx, line) in lines.iter().enumerate() {
+                let line_no = idx + 1;
+                assert!(!line.is_empty(), "{name}:{line_no}: blank line");
+                assert!(
+                    !has_insignificant_json_ws(line),
+                    "{name}:{line_no}: insignificant whitespace is not allowed"
+                );
+                let obj: serde_json::Value = serde_json::from_str(line)
+                    .unwrap_or_else(|err| panic!("{name}:{line_no}: invalid JSON: {err}"));
+                let map = obj
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{name}:{line_no}: record must be a JSON object"));
+
+                let def_name = if idx == 0 || map.contains_key("mtx") {
+                    "mtx_header"
+                } else {
+                    match map.get("k").and_then(serde_json::Value::as_str) {
+                        Some("s") => "span",
+                        None | Some("c") => "channel",
+                        other => panic!("{name}:{line_no}: unexpected record kind {other:?}"),
+                    }
+                };
+
+                validate_against_def(defs, def_name, &obj, &format!("{name}:{line_no}"));
+            }
+
+            let parsed = JsonlRecording::from_bytes(name, text.as_bytes())
+                .unwrap_or_else(|err| panic!("{name}: JsonlRecording parse failed: {err}"));
+            assert!(parsed.is_extension(), "{name}: expected MTX sidecar");
+            assert!(
+                !parsed.sidecar_groups().is_empty(),
+                "{name}: expected at least one sidecar group"
+            );
         }
-        validate(std::path::Path::new("--self-check"));
     }
 
     #[test]

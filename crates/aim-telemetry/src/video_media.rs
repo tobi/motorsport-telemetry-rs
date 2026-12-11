@@ -107,7 +107,9 @@ fn unsigned_runs(data: &[u8], item: BoxRef, path: &str) -> Result<Vec<(u64, u64)
         return Err(invalid(path, "unsupported sample timing version"));
     }
     table(data, item, 8, path)?
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|entry| {
             let count =
                 u64::from(be32(entry, 0).ok_or_else(|| invalid(path, "truncated timing run"))?);
@@ -243,7 +245,7 @@ fn stream(
         if version > 1 {
             return Err(invalid(path, "unsupported composition table version"));
         }
-        for entry in table(data, ctts, 8, path)?.chunks_exact(8) {
+        for entry in table(data, ctts, 8, path)?.as_chunks::<8>().0 {
             let count = u64::from(
                 be32(entry, 0).ok_or_else(|| invalid(path, "truncated composition run"))?,
             );

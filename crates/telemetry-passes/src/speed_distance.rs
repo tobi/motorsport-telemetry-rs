@@ -133,7 +133,7 @@ impl TelemetryPass for SpeedDistance {
                             ),
                         })?;
                 let dt = dt_ns as f64 / 1e9;
-                let segment = 0.5 * (last_speed + speed) * dt;
+                let segment = f64::midpoint(last_speed, speed) * dt;
                 distance_m += segment;
                 if dt > MAX_GAP_S {
                     gap_sigma_m += GAP_UNCERTAINTY * segment;

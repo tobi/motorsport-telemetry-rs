@@ -184,7 +184,7 @@ impl TelemetryPass for GpsClean {
 /// Fast small-area distance; exact enough to spot a 150 m/s teleport.
 fn equirectangular_m(lat0: f64, lon0: f64, lat1: f64, lon1: f64) -> f64 {
     const EARTH_RADIUS_M: f64 = 6_371_000.0;
-    let mean_latitude = ((lat0 + lat1) * 0.5).to_radians();
+    let mean_latitude = f64::midpoint(lat0, lat1).to_radians();
     let dx = (lon1 - lon0).to_radians() * mean_latitude.cos() * EARTH_RADIUS_M;
     let dy = (lat1 - lat0).to_radians() * EARTH_RADIUS_M;
     (dx * dx + dy * dy).sqrt()

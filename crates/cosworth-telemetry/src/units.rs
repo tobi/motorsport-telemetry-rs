@@ -451,7 +451,7 @@ fn utf16_field_len(record: &[u8], offset: usize, max_bytes: usize) -> Option<usi
     let mut length = 0usize;
     let mut trimmed = 0usize;
     let mut started = false;
-    for pair in slice.chunks_exact(2) {
+    for pair in slice.as_chunks::<2>().0 {
         let code = u16::from_le_bytes([pair[0], pair[1]]);
         if code == 0 {
             return Some(trimmed);
@@ -480,7 +480,7 @@ fn utf16_field(record: &[u8], offset: usize, max_bytes: usize) -> Option<String>
     let end = (offset + max_bytes).min(record.len());
     let slice = record.get(offset..end)?;
     let mut text = String::new();
-    for pair in slice.chunks_exact(2) {
+    for pair in slice.as_chunks::<2>().0 {
         let code = u16::from_le_bytes([pair[0], pair[1]]);
         if code == 0 {
             return Some(text.trim().to_owned());

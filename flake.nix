@@ -29,7 +29,6 @@
         system:
         let
           pkgs = import nixpkgs { inherit system; };
-          pythonWithJsonschema = pkgs.python3.withPackages (ps: [ ps.jsonschema ]);
 
           commonArgs = {
             pname = "motorsport-telemetry";
@@ -38,8 +37,6 @@
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.zstd ];
-            nativeCheckInputs = [ pythonWithJsonschema ];
-            MTX_PYTHON = "${pythonWithJsonschema}/bin/python3";
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           };
 
@@ -108,7 +105,6 @@
         {
           inherit
             pkgs
-            pythonWithJsonschema
             motorsport-telemetry
             clippy
             fmt
@@ -150,11 +146,10 @@
               clippy
               pkg-config
               zstd
-              uv
               nixfmt
-              p.pythonWithJsonschema
             ];
-            MTX_PYTHON = "${p.pythonWithJsonschema}/bin/python3";
+            TZDIR = "${p.pkgs.tzdata}/share/zoneinfo";
+            RUST_SRC_PATH = "${p.pkgs.rustPlatform.rustLibSrc}";
           };
         }
       );

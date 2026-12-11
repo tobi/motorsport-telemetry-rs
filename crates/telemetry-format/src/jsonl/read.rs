@@ -1268,10 +1268,10 @@ fn validate_lattice(
     duration_ns: u64,
     origin_ns: u64,
 ) -> Result<(), TelemetryFormatError> {
-    if origin_ns % quantum_ns != 0 {
+    if !origin_ns.is_multiple_of(quantum_ns) {
         return Err(invalid("o is not on the time lattice"));
     }
-    if duration_ns < origin_ns || (duration_ns - origin_ns) % quantum_ns != 0 {
+    if duration_ns < origin_ns || !(duration_ns - origin_ns).is_multiple_of(quantum_ns) {
         return Err(invalid("dur is not on the time lattice"));
     }
     Ok(())

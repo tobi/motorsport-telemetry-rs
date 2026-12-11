@@ -108,7 +108,7 @@ pub fn write_jsonl_timeline_with(
     for span in &spans {
         dur = dur.max(span.end_ns);
     }
-    if dur % quantum_ns != 0 {
+    if !dur.is_multiple_of(quantum_ns) {
         dur = snap_up(dur, quantum_ns)?;
     }
     write_file(dest.as_ref(), compress, |writer| {
@@ -219,7 +219,7 @@ pub(super) fn write_jsonl_document(
     for span in &spans {
         duration_ns = duration_ns.max(span.end_ns);
     }
-    if duration_ns < origin_ns || (duration_ns - origin_ns) % quantum_ns != 0 {
+    if duration_ns < origin_ns || !(duration_ns - origin_ns).is_multiple_of(quantum_ns) {
         duration_ns = snap_up(duration_ns.max(origin_ns), quantum_ns)?;
     }
 
