@@ -2,8 +2,7 @@
 
 use super::align::period_ns_from_hz;
 use super::json::{
-    int_field, invalid, json_complete, json_finite, json_i64, json_u64, next_record, parse_json,
-    string_field,
+    int_field, invalid, json_complete, json_finite, json_i64, json_u64, parse_json, string_field,
 };
 use super::{
     valid_iana_timezone, HeaderChrome, JsonlRecording, SidecarGroup, SidecarHeader,
@@ -16,7 +15,10 @@ use motorsport_telemetry_core::{
     SampleType, SourceIdentity, Span, SpanMetaValue, SpanPrimary, UnitSource, VideoFileRef,
     VideoSyncPoint, VideoSyncSegment, VideoTimeline, TIMESPAN_MS,
 };
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
+use std::borrow::Cow;
+use std::fmt;
 use std::io::BufRead;
 
 /// Everything the first line of an MTJ/MTX document says, before any channel
@@ -280,13 +282,42 @@ pub(super) fn parse_laps_line(
     parse_laps(&parse_json(laps_line)?, quantum_ns)
 }
 
+fn read_line_reused<'a>(
+    reader: &mut impl BufRead,
+    buf: &'a mut String,
+) -> Result<Option<&'a str>, TelemetryFormatError> {
+    buf.clear();
+    let bytes = reader.read_line(buf)?;
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let trimmed = buf
+        .strip_suffix('\n')
+        .unwrap_or(buf.as_str())
+        .strip_suffix('\r')
+        .unwrap_or_else(|| buf.strip_suffix('\n').unwrap_or(buf.as_str()));
+    Ok(Some(trimmed))
+}
+
+fn next_record_reused<'a>(
+    reader: &mut impl BufRead,
+    buf: &'a mut String,
+    what: &str,
+) -> Result<&'a str, TelemetryFormatError> {
+    let line =
+        read_line_reused(reader, buf)?.ok_or_else(|| invalid(format!("missing {what} record")))?;
+    if line.is_empty() {
+        return Err(invalid(format!("{what} record is empty")));
+    }
+    Ok(line)
+}
+
 impl JsonlRecording {
     pub(super) fn from_reader(
         path: String,
-        reader: impl BufRead,
+        mut reader: impl BufRead,
     ) -> Result<Self, TelemetryFormatError> {
-        let mut lines = reader.lines();
-        let header_line = next_record(&mut lines, "header")?;
+        let mut line_buf = String::new();
         let ParsedHeader {
             version,
             directory,
@@ -310,22 +341,26 @@ impl JsonlRecording {
             video_timeline,
             schema_hash,
             ..
-        } = parse_header_line(&header_line)?;
+        } = {
+            let header_line = next_record_reused(&mut reader, &mut line_buf, "header")?;
+            parse_header_line(header_line)?
+        };
 
         let laps = if extension {
             Vec::new()
         } else {
-            let laps_line = next_record(&mut lines, "laps")?;
-            parse_laps_line(&laps_line, quantum_ns)?
+            let laps_line = next_record_reused(&mut reader, &mut line_buf, "laps")?;
+            parse_laps_line(laps_line, quantum_ns)?
         };
 
-        let mut channels = Vec::new();
-        let mut values = Vec::new();
-        let mut sample_times = Vec::new();
-        let mut clocks = Vec::new();
-        let mut channel_visible = Vec::new();
-        let mut channel_labels = Vec::new();
-        let mut channel_display = Vec::new();
+        let expected_channels = directory.as_ref().map_or(0, Vec::len);
+        let mut channels = Vec::with_capacity(expected_channels);
+        let mut values = Vec::with_capacity(expected_channels);
+        let mut sample_times = Vec::with_capacity(expected_channels);
+        let mut clocks = Vec::with_capacity(expected_channels);
+        let mut channel_visible = Vec::with_capacity(expected_channels);
+        let mut channel_labels = Vec::with_capacity(expected_channels);
+        let mut channel_display = Vec::with_capacity(expected_channels);
         let mut spans = Vec::new();
         let mut names = std::collections::BTreeSet::new();
         let mut channel_index = 0u32;
@@ -339,44 +374,24 @@ impl JsonlRecording {
             channel_range: 0..0,
             span_range: 0..0,
         });
-        for line in lines {
-            let line = line?;
+        while let Some(line) = read_line_reused(&mut reader, &mut line_buf)? {
             if line.is_empty() {
                 return Err(invalid("blank lines are not allowed"));
             }
-            let record = parse_json(&line)?;
-            let object = record
-                .as_object()
-                .ok_or_else(|| invalid("record must be a JSON object"))?;
-            if object.contains_key("mtx") {
-                if !extension {
-                    return Err(invalid("mtx header is not allowed in an mtj recording"));
-                }
-                let mut finished = current_group
-                    .take()
-                    .ok_or_else(|| invalid("mtx extension has no current group"))?;
-                finished.channel_range.end = channels.len();
-                finished.span_range.end = spans.len();
-                sidecar_groups.push(finished);
-                current_group = Some(parse_sidecar_group_header(
-                    object,
-                    channels.len(),
-                    spans.len(),
-                )?);
-                continue;
-            }
-            if object.contains_key("mtj") {
-                return Err(invalid("mtj header is only allowed on the first line"));
-            }
-            let (record_origin_ns, record_quantum_ns, record_duration_ns) = current_group
+            let expected_samples = directory
                 .as_ref()
-                .map_or((origin_ns, quantum_ns, duration_ns), |group| {
-                    (group.origin_ns, group.quantum_ns, group.duration_ns)
-                });
-            match record_kind(object)? {
-                RecordKind::Channel => {
-                    let parsed = parse_channel(
-                        object,
+                .and_then(|dir| dir.get(channels.len()))
+                .map_or(0, |ch| usize::try_from(ch.sample_count).unwrap_or(0));
+            let decoded = deserialize_record_line(line, expected_samples)?;
+            match decoded {
+                DecodedLine::Channel(raw) => {
+                    let (record_origin_ns, record_quantum_ns, record_duration_ns) = current_group
+                        .as_ref()
+                        .map_or((origin_ns, quantum_ns, duration_ns), |group| {
+                            (group.origin_ns, group.quantum_ns, group.duration_ns)
+                        });
+                    let parsed = parse_raw_channel(
+                        *raw,
                         record_origin_ns,
                         record_quantum_ns,
                         record_duration_ns,
@@ -399,8 +414,46 @@ impl JsonlRecording {
                     channel_display.push(parsed.display);
                     channel_index += 1;
                 }
-                RecordKind::Span => {
-                    spans.push(parse_span(object, record_quantum_ns, extension)?);
+                DecodedLine::NonChannel => {
+                    let record = parse_json(line)?;
+                    let object = record
+                        .as_object()
+                        .ok_or_else(|| invalid("record must be a JSON object"))?;
+                    if object.contains_key("mtx") {
+                        if !extension {
+                            return Err(invalid("mtx header is not allowed in an mtj recording"));
+                        }
+                        let mut finished = current_group
+                            .take()
+                            .ok_or_else(|| invalid("mtx extension has no current group"))?;
+                        finished.channel_range.end = channels.len();
+                        finished.span_range.end = spans.len();
+                        sidecar_groups.push(finished);
+                        current_group = Some(parse_sidecar_group_header(
+                            object,
+                            channels.len(),
+                            spans.len(),
+                        )?);
+                        continue;
+                    }
+                    if object.contains_key("mtj") {
+                        return Err(invalid("mtj header is only allowed on the first line"));
+                    }
+                    let (_, record_quantum_ns, _) = current_group
+                        .as_ref()
+                        .map_or((origin_ns, quantum_ns, duration_ns), |group| {
+                            (group.origin_ns, group.quantum_ns, group.duration_ns)
+                        });
+                    match record_kind(object)? {
+                        RecordKind::Channel => {
+                            return Err(invalid(
+                                "channel record must not be routed as non-channel",
+                            ));
+                        }
+                        RecordKind::Span => {
+                            spans.push(parse_span(object, record_quantum_ns, extension)?);
+                        }
+                    }
                 }
             }
         }
@@ -752,8 +805,263 @@ fn parse_laps(value: &Value, quantum_ns: u64) -> Result<Vec<LapMetadata>, Teleme
     }
     Ok(laps)
 }
-fn parse_channel(
-    record: &Map<String, Value>,
+#[derive(Default)]
+struct RawChannel {
+    name: Option<String>,
+    hz: Option<Value>,
+    t0: Option<Value>,
+    unit: Option<String>,
+    values: Option<Vec<f64>>,
+    clock: Option<Value>,
+    times: Option<Vec<u64>>,
+    has_ts: bool,
+    vis: Option<Value>,
+    plt: Option<Value>,
+    sc: Option<Value>,
+    rnd: Option<Value>,
+    fmt: Option<Value>,
+    lbl: Option<Value>,
+}
+
+enum DecodedLine {
+    Channel(Box<RawChannel>),
+    NonChannel,
+}
+
+struct SamplesSeed {
+    capacity: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for SamplesSeed {
+    type Value = Vec<f64>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct SamplesVisitor {
+            capacity: usize,
+        }
+        impl<'de> Visitor<'de> for SamplesVisitor {
+            type Value = Vec<f64>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an array of numbers or null")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let cap = self.capacity.max(seq.size_hint().unwrap_or(0));
+                let mut out = Vec::with_capacity(cap);
+                while let Some(sample) = seq.next_element_seed(SampleValueSeed)? {
+                    out.push(sample);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_seq(SamplesVisitor {
+            capacity: self.capacity,
+        })
+    }
+}
+
+struct SampleValueSeed;
+
+impl<'de> DeserializeSeed<'de> for SampleValueSeed {
+    type Value = f64;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct SampleVisitor;
+        impl Visitor<'_> for SampleVisitor {
+            type Value = f64;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a finite number or null")
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(f64::NAN)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(value as f64)
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(value as f64)
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                if !value.is_finite() {
+                    return Err(E::custom("non-finite sample value"));
+                }
+                Ok(value)
+            }
+        }
+        deserializer.deserialize_any(SampleVisitor)
+    }
+}
+
+struct TimestampsSeed {
+    capacity: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for TimestampsSeed {
+    type Value = Vec<u64>;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct TimestampsVisitor {
+            capacity: usize,
+        }
+        impl<'de> Visitor<'de> for TimestampsVisitor {
+            type Value = Vec<u64>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an array of integer nanoseconds")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let cap = self.capacity.max(seq.size_hint().unwrap_or(0));
+                let mut out = Vec::with_capacity(cap);
+                while let Some(ts) = seq.next_element_seed(TimestampValueSeed)? {
+                    out.push(ts);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_seq(TimestampsVisitor {
+            capacity: self.capacity,
+        })
+    }
+}
+
+struct TimestampValueSeed;
+
+impl<'de> DeserializeSeed<'de> for TimestampValueSeed {
+    type Value = u64;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct TimestampVisitor;
+        impl Visitor<'_> for TimestampVisitor {
+            type Value = u64;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("integer nanoseconds")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(value)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                u64::try_from(value).map_err(|_| E::custom("ts must be integer nanoseconds"))
+            }
+        }
+        deserializer.deserialize_any(TimestampVisitor)
+    }
+}
+
+struct RecordLineSeed {
+    expected_samples: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for RecordLineSeed {
+    type Value = DecodedLine;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct RecordLineVisitor {
+            expected_samples: usize,
+        }
+        impl<'de> Visitor<'de> for RecordLineVisitor {
+            type Value = DecodedLine;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object record")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut raw = RawChannel::default();
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "mtx" | "mtj" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                            return Ok(DecodedLine::NonChannel);
+                        }
+                        "k" => {
+                            let kind = map.next_value::<Value>()?;
+                            if !matches!(kind, Value::Null) && kind.as_str() != Some("c") {
+                                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                                return Ok(DecodedLine::NonChannel);
+                            }
+                        }
+                        "n" => {
+                            let val = map.next_value::<Value>()?;
+                            raw.name = val.as_str().map(str::to_owned);
+                        }
+                        "hz" => raw.hz = Some(map.next_value::<Value>()?),
+                        "t0" => raw.t0 = Some(map.next_value::<Value>()?),
+                        "u" => {
+                            let val = map.next_value::<Value>()?;
+                            raw.unit = val.as_str().map(str::to_owned);
+                        }
+                        "v" => {
+                            raw.values = Some(map.next_value_seed(SamplesSeed {
+                                capacity: self.expected_samples,
+                            })?);
+                        }
+                        "clk" => raw.clock = Some(map.next_value::<Value>()?),
+                        "ts" => {
+                            raw.has_ts = true;
+                            raw.times = Some(map.next_value_seed(TimestampsSeed {
+                                capacity: self.expected_samples,
+                            })?);
+                        }
+                        "vis" => raw.vis = Some(map.next_value::<Value>()?),
+                        "plt" => raw.plt = Some(map.next_value::<Value>()?),
+                        "sc" => raw.sc = Some(map.next_value::<Value>()?),
+                        "rnd" => raw.rnd = Some(map.next_value::<Value>()?),
+                        "fmt" => raw.fmt = Some(map.next_value::<Value>()?),
+                        "lbl" => raw.lbl = Some(map.next_value::<Value>()?),
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(DecodedLine::Channel(Box::new(raw)))
+            }
+        }
+        deserializer.deserialize_map(RecordLineVisitor {
+            expected_samples: self.expected_samples,
+        })
+    }
+}
+
+fn deserialize_record_line(
+    line: &str,
+    expected_samples: usize,
+) -> Result<DecodedLine, TelemetryFormatError> {
+    let mut deserializer = serde_json::Deserializer::from_str(line);
+    let decoded = RecordLineSeed { expected_samples }
+        .deserialize(&mut deserializer)
+        .map_err(|err| invalid(err.to_string()))?;
+    deserializer.end().map_err(|err| invalid(err.to_string()))?;
+    Ok(decoded)
+}
+
+fn parse_raw_channel(
+    raw: RawChannel,
     origin_ns: u64,
     quantum_ns: u64,
     duration_ns: u64,
@@ -761,65 +1069,45 @@ fn parse_channel(
     require_vis: bool,
     allow_clock: bool,
 ) -> Result<ParsedChannel, TelemetryFormatError> {
-    let name = record
-        .get("n")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("channel is missing n"))?;
+    let name = raw.name.ok_or_else(|| invalid("channel is missing n"))?;
     if name.is_empty() {
         return Err(invalid("channel name must be non-empty"));
     }
-    let hz = record
-        .get("hz")
+    let hz = raw
+        .hz
+        .as_ref()
         .and_then(Value::as_f64)
         .ok_or_else(|| invalid(format!("channel {name} is missing hz")))?;
     let period_ns = period_ns_from_hz(hz)
         .ok_or_else(|| invalid(format!("channel {name} has a non-positive hz")))?;
-    if period_ns % quantum_ns != 0 {
+    if !period_ns.is_multiple_of(quantum_ns) {
         return Err(invalid(format!(
             "channel {name} period {period_ns} is not a multiple of q={quantum_ns}"
         )));
     }
-    let t0_ns = match record.get("t0") {
+    let t0_ns = match raw.t0.as_ref() {
         Some(value) => json_u64(value)?.ok_or_else(|| invalid(format!("channel {name} t0")))?,
         None => origin_ns,
     };
-    if t0_ns < origin_ns || t0_ns % quantum_ns != 0 {
+    if t0_ns < origin_ns || !t0_ns.is_multiple_of(quantum_ns) {
         return Err(invalid(format!(
             "channel {name} t0 is not on the time lattice"
         )));
     }
-    let unit = record
-        .get("u")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let raw_values = record
-        .get("v")
-        .and_then(Value::as_array)
+    let has_declared_unit = raw.unit.as_deref().is_some_and(|u| !u.is_empty());
+    let unit = raw.unit.unwrap_or_default();
+    let values = raw
+        .values
         .ok_or_else(|| invalid(format!("channel {name} is missing v")))?;
-    let clock = record.get("clk");
-    if (clock.is_some() || record.contains_key("ts")) && !allow_clock {
+    let clock = raw.clock;
+    if (clock.is_some() || raw.has_ts) && !allow_clock {
         return Err(invalid("acquisition clock requires MTJ 2"));
     }
-    if clock.is_none() && record.contains_key("ts") {
+    if clock.is_none() && raw.has_ts {
         return Err(invalid("ts requires clk"));
     }
-    if raw_values.is_empty() && clock.is_none() {
+    if values.is_empty() && clock.is_none() {
         return Err(invalid(format!("channel {name} has no samples")));
-    }
-    let mut values = Vec::with_capacity(raw_values.len());
-    for value in raw_values {
-        values.push(match value {
-            Value::Null => f64::NAN,
-            Value::Number(number) => number
-                .as_f64()
-                .ok_or_else(|| invalid(format!("channel {name} has a non-finite value")))?,
-            _ => {
-                return Err(invalid(format!(
-                    "channel {name} values must be numbers or null"
-                )))
-            }
-        });
     }
     let sample_count = values.len() as u64;
     let channel_end = t0_ns.saturating_add(sample_count.saturating_mul(period_ns));
@@ -828,8 +1116,29 @@ fn parse_channel(
             "channel {name} extends beyond dur + one period"
         )));
     }
-    let display = parse_display(record, name)?;
-    let labels = parse_labels(record, name, origin_ns, quantum_ns)?;
+
+    let mut meta_fields = Map::new();
+    if let Some(v) = raw.vis {
+        meta_fields.insert("vis".to_owned(), v);
+    }
+    if let Some(v) = raw.plt {
+        meta_fields.insert("plt".to_owned(), v);
+    }
+    if let Some(v) = raw.sc {
+        meta_fields.insert("sc".to_owned(), v);
+    }
+    if let Some(v) = raw.rnd {
+        meta_fields.insert("rnd".to_owned(), v);
+    }
+    if let Some(v) = raw.fmt {
+        meta_fields.insert("fmt".to_owned(), v);
+    }
+    if let Some(v) = raw.lbl {
+        meta_fields.insert("lbl".to_owned(), v);
+    }
+
+    let display = parse_display(&meta_fields, &name)?;
+    let labels = parse_labels(&meta_fields, &name, origin_ns, quantum_ns)?;
     if !labels.is_empty() && !display.plot.is_trace() {
         return Err(invalid(format!(
             "channel {name} labels are only allowed on plt=trace"
@@ -837,13 +1146,9 @@ fn parse_channel(
     }
     let mut channel = Channel {
         id,
-        name: name.to_owned(),
+        name: name.clone(),
         unit,
-        unit_source: if record
-            .get("u")
-            .and_then(Value::as_str)
-            .is_some_and(|u| !u.is_empty())
-        {
+        unit_source: if has_declared_unit {
             UnitSource::Declared
         } else {
             UnitSource::Unknown
@@ -859,26 +1164,17 @@ fn parse_channel(
         sample_count,
         duration_ns: channel_end,
     };
-    let times = record
-        .get("ts")
-        .map(|v| {
-            v.as_array()
-                .ok_or_else(|| invalid("ts must be an array"))?
-                .iter()
-                .map(|v| json_u64(v)?.ok_or_else(|| invalid("ts must be integer nanoseconds")))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    if let Some(clock) = clock {
-        channel = super::acquisition::parse(clock, name, &channel.unit, sample_count)?;
+    let times = raw.times;
+    if let Some(clock) = &clock {
+        channel = super::acquisition::parse(clock, &name, &channel.unit, sample_count)?;
         super::acquisition::validate_times(clock, times.as_deref(), values.len())?;
     }
     Ok(ParsedChannel {
         channel,
         times,
-        clock: clock.cloned(),
+        clock,
         values,
-        visible: parse_vis(record, require_vis, &format!("channel {name}"))?,
+        visible: parse_vis(&meta_fields, require_vis, &format!("channel {name}"))?,
         labels,
         display,
     })

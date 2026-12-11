@@ -864,12 +864,14 @@ dependencies = [
  "blake3",
  "boon",
  "cosworth-telemetry",
+ "itoa",
  "motec-telemetry",
  "motorsport-telemetry-core",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "zmij",
  "zstd",
 ]
 

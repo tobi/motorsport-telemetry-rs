@@ -15,6 +15,8 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+const IO_BUF_CAPACITY: usize = 256 * 1024;
+
 /// Writes an MTJ document from any [`TelemetrySource`].
 ///
 /// Compression is on: the file is a zstd frame at [`JSONL_ZSTD_LEVEL`].
@@ -36,9 +38,22 @@ pub fn write_jsonl_from_source_with(
     dest: impl AsRef<Path>,
     compress: bool,
 ) -> Result<(), TelemetryFormatError> {
-    write_file(dest.as_ref(), compress, |writer| {
-        write_jsonl_document(source, writer, false)
-    })
+    let mut writer = BufWriter::with_capacity(IO_BUF_CAPACITY, File::create(dest.as_ref())?);
+    if compress {
+        let mut encoder = BufWriter::with_capacity(
+            IO_BUF_CAPACITY,
+            zstd::Encoder::new(writer, JSONL_ZSTD_LEVEL)?,
+        );
+        write_jsonl_document(source, &mut encoder, false)?;
+        let zstd_writer = encoder
+            .into_inner()
+            .map_err(|err| TelemetryFormatError::Io(err.into_error()))?;
+        writer = zstd_writer.finish()?;
+    } else {
+        write_jsonl_document(source, &mut writer, false)?;
+    }
+    writer.flush()?;
+    Ok(())
 }
 /// Writes an MTX extension from any [`TelemetrySource`].
 ///
@@ -121,11 +136,17 @@ fn write_file(
     compress: bool,
     write_document: impl FnOnce(&mut dyn Write) -> Result<(), TelemetryFormatError>,
 ) -> Result<(), TelemetryFormatError> {
-    let mut writer = BufWriter::new(File::create(dest)?);
+    let mut writer = BufWriter::with_capacity(IO_BUF_CAPACITY, File::create(dest)?);
     if compress {
-        let mut encoder = zstd::Encoder::new(writer, JSONL_ZSTD_LEVEL)?;
+        let mut encoder = BufWriter::with_capacity(
+            IO_BUF_CAPACITY,
+            zstd::Encoder::new(writer, JSONL_ZSTD_LEVEL)?,
+        );
         write_document(&mut encoder)?;
-        writer = encoder.finish()?;
+        let zstd_writer = encoder
+            .into_inner()
+            .map_err(|err| TelemetryFormatError::Io(err.into_error()))?;
+        writer = zstd_writer.finish()?;
     } else {
         write_document(&mut writer)?;
     }
@@ -638,8 +659,15 @@ fn write_channel(
         serde_json::to_writer(&mut *writer, clock).map_err(|e| invalid(e.to_string()))?;
     }
     if let Some(times) = &series.times {
-        writer.write_all(b",\"ts\":")?;
-        serde_json::to_writer(&mut *writer, times).map_err(|e| invalid(e.to_string()))?;
+        writer.write_all(b",\"ts\":[")?;
+        let mut int_buf = itoa::Buffer::new();
+        for (index, &timestamp) in times.iter().enumerate() {
+            if index > 0 {
+                writer.write_all(b",")?;
+            }
+            writer.write_all(int_buf.format(timestamp).as_bytes())?;
+        }
+        writer.write_all(b"]")?;
     }
     write_display_fields(writer, &series.display)?;
     if !series.labels.is_empty() {
@@ -721,14 +749,16 @@ pub(super) fn write_number(
     if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
         let integer = value as i64;
         if integer as f64 == value {
-            write!(writer, "{integer}")?;
+            let mut buf = itoa::Buffer::new();
+            writer.write_all(buf.format(integer).as_bytes())?;
             return Ok(());
         }
     }
     // A value's incidental binary32 representability is not its source type.
     // Its shortest binary32 decimal can change the binary64 number on read
     // (e.g. a VBO coordinate of 2048.34375 becomes 2048.3438).
-    write!(writer, "{value}")?;
+    let mut buf = zmij::Buffer::new();
+    writer.write_all(buf.format_finite(value).as_bytes())?;
     Ok(())
 }
 fn write_opt_string(

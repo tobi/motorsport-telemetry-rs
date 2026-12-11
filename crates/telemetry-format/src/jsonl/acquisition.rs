@@ -17,8 +17,9 @@ pub(super) fn collect(
     let explicit = matches!(source.sample_times(index), SampleTimes::Explicit(_));
     let clock = descriptor(channel, explicit);
     let checked = parse(&clock, &channel.name, &channel.unit, channel.sample_count)?;
-    let mut values = Vec::new();
-    let mut times = explicit.then(Vec::new);
+    let capacity = usize::try_from(channel.sample_count).unwrap_or(0);
+    let mut values = Vec::with_capacity(capacity);
+    let mut times = explicit.then(|| Vec::with_capacity(capacity));
     for (i, chunk) in channel.chunks.iter().enumerate() {
         for local in 0..chunk.sample_count {
             let v = source.decode(index, i, local);

@@ -83,14 +83,18 @@ impl JsonlRecording {
     /// `.zstd` or `.zst` suffix. A zstd frame is also detected by magic bytes,
     /// so a compressed document named without the suffix still opens.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, TelemetryFormatError> {
+        const READ_BUF_CAPACITY: usize = 256 * 1024;
         let path = path.as_ref();
         let mut file = File::open(path)?;
         let display = path.to_string_lossy().into_owned();
         if starts_with_zstd(&mut file)? {
             let decoder = zstd::Decoder::new(file)?;
-            Self::from_reader(display, BufReader::new(decoder))
+            Self::from_reader(
+                display,
+                BufReader::with_capacity(READ_BUF_CAPACITY, decoder),
+            )
         } else {
-            Self::from_reader(display, BufReader::new(file))
+            Self::from_reader(display, BufReader::with_capacity(READ_BUF_CAPACITY, file))
         }
     }
 
