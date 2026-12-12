@@ -31,6 +31,8 @@ use motorsport_telemetry_core::{
 use motorsport_track_atlas::timezone_for_venue;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use thiserror::Error;
 
@@ -423,7 +425,7 @@ pub fn align_sources(
         .map(|&idx| secondary.channels()[idx].name.clone())
         .collect();
     let will_recover_utc = primary_lacks_utc(primary) && secondary_gps_utc(secondary).is_some();
-    let will_link_video = !extract_video_files(secondary).is_empty();
+    let will_link_video = !extract_video_files(secondary, false).is_empty();
 
     let min_overlap_ns = effective_min_overlap_ns(pri_dur, sec_dur, options.min_overlap_s);
     let candidates = coarse_offset_candidates(&shared, pri_dur, sec_dur, min_overlap_ns);
@@ -1294,11 +1296,14 @@ fn is_diagnostic_channel(name: &str) -> bool {
         || norm.starts_with("vbout")
         || norm.starts_with("extbatt")
         || norm.starts_with("intbatt")
+        || norm.starts_with("battery")
         || norm.starts_with("inttemp")
         || norm.starts_with("cputemp")
         || norm.starts_with("sdcard")
         || norm.starts_with("freespace")
         || norm.starts_with("canerr")
+        || norm == "masterclock"
+        || norm == "inputvoltage"
 }
 
 fn is_discrete_channel(channel: &Channel) -> bool {
@@ -1456,11 +1461,26 @@ fn sample_circular_deg(
 // Video linkage & UTC helpers
 // ---------------------------------------------------------------------------
 
-fn extract_video_files(secondary: &dyn TelemetrySource) -> Vec<VideoFileRef> {
+fn hash_video_file(path: &Path) -> Option<[u8; 32]> {
+    let mut file = File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
+fn extract_video_files(secondary: &dyn TelemetrySource, compute_hash: bool) -> Vec<VideoFileRef> {
+    let sec_path = Path::new(secondary.path());
     let mut videos = secondary.video_files().to_vec();
     if videos.is_empty() {
         if let Some(count) = secondary.video_frame_count() {
-            if let Some(name) = Path::new(secondary.path()).file_name() {
+            if let Some(name) = sec_path.file_name() {
                 videos.push(VideoFileRef {
                     filename: name.to_string_lossy().into_owned(),
                     index: 1,
@@ -1474,6 +1494,22 @@ fn extract_video_files(secondary: &dyn TelemetrySource) -> Vec<VideoFileRef> {
     // Always clear stale per-file `po` so `vmap` is authoritative.
     for v in &mut videos {
         v.presentation_offset_ns = None;
+        if compute_hash && v.blake3.is_none() {
+            let candidate = if sec_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == v.filename)
+            {
+                sec_path.to_path_buf()
+            } else if let Some(parent) = sec_path.parent() {
+                parent.join(&v.filename)
+            } else {
+                Path::new(&v.filename).to_path_buf()
+            };
+            if candidate.is_file() {
+                v.blake3 = hash_video_file(&candidate);
+            }
+        }
     }
     videos
 }
@@ -1485,7 +1521,7 @@ fn build_merged_video_linkage(
     offset_ns: i64,
     rate_ppm: f64,
 ) -> (Vec<VideoFileRef>, Option<Vec<u64>>, Option<VideoTimeline>) {
-    let videos = extract_video_files(secondary);
+    let videos = extract_video_files(secondary, true);
     if videos.is_empty() {
         return (
             primary.video_files().to_vec(),
@@ -1735,13 +1771,21 @@ mod tests {
         let (s2, sd2) = make_channel(2, "GPS Latitude", "deg", sec_period, &sec_lat);
         let (s3, sd3) = make_channel(3, "GPS Satellites", "", sec_period, &sec_sats);
         let (s4, sd4) = make_channel(4, "Charger Status L", "", sec_period, &sec_sats);
+        let (s5, sd5) = make_channel(5, "Master_Clock", "s", sec_period, &sec_sats);
+        let (s6, sd6) = make_channel(6, "Input_Voltage", "V", sec_period, &sec_sats);
+
+        let dir = tempfile::tempdir().unwrap();
+        let video_path = dir.path().join("secondary.MP4");
+        let video_payload = b"synthetic-mp4-bytes-for-blake3-hash";
+        std::fs::write(&video_path, video_payload).unwrap();
+        let expected_b3 = *blake3::hash(video_payload).as_bytes();
 
         let sec_utc = 1_796_951_791_000_000_000u64;
         let secondary = SyntheticSource {
-            path: "secondary.MP4".to_owned(),
+            path: video_path.to_string_lossy().into_owned(),
             format: "aimd",
-            channels: vec![s0, s1, s2, s3, s4],
-            data: vec![sd0, sd1, sd2, sd3, sd4],
+            channels: vec![s0, s1, s2, s3, s4, s5, s6],
+            data: vec![sd0, sd1, sd2, sd3, sd4, sd5, sd6],
             utc_start_ns: Some(sec_utc),
             timezone: "America/New_York".to_owned(),
             video_files: vec![VideoFileRef {
@@ -1770,11 +1814,13 @@ mod tests {
         );
         assert!(report.rms_residual_ms < 5.0);
 
-        // Diagnostic channel skipped; overlapping driving roles skipped; GPS kept.
+        // Diagnostic channels skipped; overlapping driving roles skipped; GPS kept.
         let added = merged.added_channels();
         assert!(added.contains(&"GPS Latitude"));
         assert!(added.contains(&"GPS Satellites"));
         assert!(!added.contains(&"Charger Status L"));
+        assert!(!added.contains(&"Master_Clock"));
+        assert!(!added.contains(&"Input_Voltage"));
         assert!(!added.contains(&"Speed_Wspd_App"));
 
         // Discrete channel preserves exact integer values (no fractional interpolation).
@@ -1786,13 +1832,29 @@ mod tests {
             }
         }
 
-        // UTC recovered accurately and stale `po` cleared in favor of `vmap`.
+        // UTC recovered accurately, BLAKE3 populated, stale `po` cleared in favor of `vmap`.
         let expected_utc = sec_utc - (true_offset_s * 1e9) as u64;
         let got_utc = merged.utc_start_ns().expect("utc should be recovered");
         assert!(got_utc.abs_diff(expected_utc) < 25_000_000);
         assert_eq!(merged.video_files()[0].presentation_offset_ns, None);
+        assert_eq!(merged.video_files()[0].blake3, Some(expected_b3));
         assert!(merged.video_presentation_offset_ns().is_none());
         assert!(merged.video_timeline().is_some());
+
+        // Merge provenance and video hash survive an MTJ write -> convert rewrite round-trip.
+        let first_mtj = dir.path().join("merged.telemetry");
+        let rewritten_mtj = dir.path().join("rewritten.telemetry");
+        telemetry_format::write_telemetry(&merged, &first_mtj).unwrap();
+        let opened = telemetry_format::JsonlRecording::open(&first_mtj).unwrap();
+        let (passed, _) = telemetry_passes::apply_registry(&opened).unwrap();
+        telemetry_format::write_telemetry(&passed, &rewritten_mtj).unwrap();
+        let final_doc = telemetry_format::JsonlRecording::open(&rewritten_mtj).unwrap();
+        assert_eq!(final_doc.video_files()[0].blake3, Some(expected_b3));
+        assert!(final_doc.extra_metadata().contains_key("merge"));
+        assert_eq!(
+            final_doc.extra_metadata()["merge"]["secondary_format"],
+            json!("aimd")
+        );
     }
 
     #[test]
