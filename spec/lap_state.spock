@@ -1,0 +1,509 @@
+// Lap and pit recovery state machine contract.
+//
+// Typed TLA / Spock translation of `specs/laps/LapState.tla`, covering the
+// event reducer in `crates/telemetry-core/src/lap_state.rs` with bounded model
+// checking, negative mutation models, unbounded inductive proofs, and runtime
+// trace conformance.
+
+const MAX_STEPS: Int;
+const ARM_AS_CROSSING: Bool;
+const MOVEMENT_EXITS_PIT: Bool;
+const REJECTED_AS_CROSSING: Bool;
+const PIT_COUNTER_AS_CROSSING: Bool;
+const TRACK_STOP_AS_PIT: Bool;
+const PIT_ENTRY_AS_CROSSING: Bool;
+
+type Phase =
+    | Initial
+    | Out
+    | Track
+    | Pit
+    | Uncertain
+    | Stopped
+
+type Event =
+    | Init
+    | Counter
+    | Timer
+    | PitReset
+    | Reset
+    | Arm
+    | Move
+    | Stop
+    | Glitch
+    | Tick
+    | Rejected
+    | ExitConfirmed
+    | TrackStop
+    | InitialParked
+    | PitEntryConfirmed
+    | End
+
+type Kind =
+    | KOut
+    | KFlying
+    | KIn
+    | KOutIn
+    | KPit
+    | KUncertain
+    | KStopped
+
+struct Interval {
+    kind: Kind,
+    start: Int,
+    end: Int,
+    start_crossing: Bool,
+    end_crossing: Bool,
+    start_epoch: Int,
+    end_epoch: Int,
+}
+
+struct State {
+    phase: Phase,
+    anchor: Bool,
+    epoch: Int,
+    anchor_epoch: Int,
+    now: Int,
+    from: Int,
+    last_kind: Option<Kind>,
+    last_start_crossing: Bool,
+    last_end_crossing: Bool,
+    last_start_epoch: Int,
+    last_end_epoch: Int,
+    last_start: Int,
+    last_end: Int,
+    interval_count: Int,
+    ended: Bool,
+    last_event: Event,
+    previous_phase: Phase,
+    emitted: Bool,
+    timer_eligible: Bool,
+    previous_timer_eligible: Bool,
+}
+
+fn is_reset(e: Event) -> Bool {
+    e == PitReset || e == Reset
+}
+
+fn is_crossing(phase: Phase, timer_eligible: Bool, e: Event) -> Bool {
+    (e == PitEntryConfirmed && PIT_ENTRY_AS_CROSSING)
+    || (
+        e == Counter
+        && ((phase != Pit && phase != Stopped) || (phase == Pit && PIT_COUNTER_AS_CROSSING))
+    )
+    || (
+        e == Timer
+        && (
+            phase == Initial || phase == Out || phase == Track
+            || (phase == Uncertain && timer_eligible)
+        )
+    )
+    || (e == Rejected && REJECTED_AS_CROSSING)
+    || (e == Arm && ARM_AS_CROSSING && (phase == Pit || phase == Uncertain))
+}
+
+fn is_boundary(phase: Phase, timer_eligible: Bool, e: Event) -> Bool {
+    is_crossing(phase, timer_eligible, e)
+    || e == End
+    || e == Rejected
+    || e == TrackStop
+    || (e == ExitConfirmed && (phase == Pit || phase == Uncertain || phase == Stopped))
+    || (e == PitEntryConfirmed && phase != Pit && phase != Stopped)
+    || (is_reset(e) && (phase == Initial || phase == Out || phase == Track))
+}
+
+fn closing_kind(phase: Phase, anchor: Bool, timer_eligible: Bool, e: Event) -> Kind {
+    if e == TrackStop {
+        KUncertain
+    } else if phase == Stopped {
+        KStopped
+    } else if phase == Pit {
+        KPit
+    } else if phase == Uncertain || e == Rejected {
+        KUncertain
+    } else if is_crossing(phase, timer_eligible, e) && anchor {
+        KFlying
+    } else if is_crossing(phase, timer_eligible, e) {
+        KOut
+    } else if anchor {
+        KIn
+    } else {
+        KOutIn
+    }
+}
+
+fn next_phase(phase: Phase, timer_eligible: Bool, e: Event) -> Phase {
+    if is_crossing(phase, timer_eligible, e) {
+        Track
+    } else if e == TrackStop {
+        if TRACK_STOP_AS_PIT { Pit } else { Stopped }
+    } else if e == InitialParked && phase == Initial {
+        Pit
+    } else if e == ExitConfirmed && (phase == Pit || phase == Uncertain || phase == Stopped) {
+        Out
+    } else if phase == Stopped {
+        Stopped
+    } else if e == PitEntryConfirmed {
+        Pit
+    } else if e == Rejected {
+        if phase == Pit { Pit } else { Uncertain }
+    } else if is_reset(e) {
+        if e == PitReset || phase == Pit { Pit } else { Uncertain }
+    } else if e == Move && MOVEMENT_EXITS_PIT && phase == Pit {
+        Track
+    } else {
+        phase
+    }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            phase: Initial,
+            anchor: false,
+            epoch: 0,
+            anchor_epoch: 0,
+            now: 0,
+            from: 0,
+            last_kind: None,
+            last_start_crossing: false,
+            last_end_crossing: false,
+            last_start_epoch: 0,
+            last_end_epoch: 0,
+            last_start: 0,
+            last_end: 0,
+            interval_count: 0,
+            ended: false,
+            last_event: Init,
+            previous_phase: Initial,
+            emitted: false,
+            timer_eligible: true,
+            previous_timer_eligible: true,
+        }
+    }
+
+    action step(self, e: Event) -> State {
+        require !self.ended;
+        require MAX_STEPS == 0 || self.now < MAX_STEPS;
+        require MAX_STEPS == 0 || (self.now != MAX_STEPS - 1 || e == End);
+        require e != Init;
+        let cross = is_crossing(self.phase, self.timer_eligible, e);
+        let bound = is_boundary(self.phase, self.timer_eligible, e);
+        let kind = closing_kind(self.phase, self.anchor, self.timer_eligible, e);
+        let n_phase = next_phase(self.phase, self.timer_eligible, e);
+        let n_now = self.now + 1;
+        let bump_epoch = (
+            is_reset(e)
+            && (self.phase == Initial || self.phase == Out || self.phase == Track)
+        )
+        || e == Rejected
+        || e == TrackStop
+        || (e == PitEntryConfirmed && self.phase != Pit && self.phase != Stopped);
+        let n_epoch = if bump_epoch { self.epoch + 1 } else { self.epoch };
+        let clear_anchor = is_reset(e)
+        || e == Rejected
+        || e == TrackStop
+        || e == PitEntryConfirmed
+        || (e == InitialParked && self.phase == Initial)
+        || (
+            e == ExitConfirmed
+            && (self.phase == Pit || self.phase == Uncertain || self.phase == Stopped)
+        );
+        let n_anchor = if cross { true } else if clear_anchor { false } else { self.anchor };
+        let n_anchor_epoch = if cross { self.epoch } else { self.anchor_epoch };
+        let n_timer_eligible = if is_reset(e) || e == TrackStop || e == PitEntryConfirmed {
+            false
+        } else if e == Counter {
+            true
+        } else {
+            self.timer_eligible
+        };
+        State {
+            phase: n_phase,
+            anchor: n_anchor,
+            epoch: n_epoch,
+            anchor_epoch: n_anchor_epoch,
+            now: n_now,
+            from: if bound { n_now } else { self.from },
+            last_kind: if bound { Some(kind) } else { self.last_kind },
+            last_start_crossing: if bound { self.anchor } else { self.last_start_crossing },
+            last_end_crossing: if bound { cross } else { self.last_end_crossing },
+            last_start_epoch: if bound { self.anchor_epoch } else { self.last_start_epoch },
+            last_end_epoch: if bound { self.epoch } else { self.last_end_epoch },
+            last_start: if bound { self.from } else { self.last_start },
+            last_end: if bound { n_now } else { self.last_end },
+            interval_count: if bound { self.interval_count + 1 } else { self.interval_count },
+            ended: e == End,
+            last_event: e,
+            previous_phase: self.phase,
+            emitted: bound,
+            timer_eligible: n_timer_eligible,
+            previous_timer_eligible: self.timer_eligible,
+        }
+    }
+
+    action next(self) -> State {
+        let e = one_of(
+            {
+                Counter,
+                Timer,
+                PitReset,
+                Reset,
+                Arm,
+                Move,
+                Stop,
+                Glitch,
+                Tick,
+                Rejected,
+                ExitConfirmed,
+                TrackStop,
+                InitialParked,
+                PitEntryConfirmed,
+                End,
+            }
+        );
+        self.step(e)
+    }
+
+    // --- Core safety invariants (from specs/laps/LapState.tla) ---
+
+    fn bounds_ok(self) -> Bool {
+        self.now >= 0
+        && self.from >= 0
+        && self.from <= self.now
+        && self.epoch >= 0
+        && self.anchor_epoch >= 0
+        && self.anchor_epoch <= self.epoch
+        && self.interval_count >= 0
+        && (
+            self.interval_count > 0
+            ==> (
+                self.last_end > self.last_start && self.last_end <= self.now
+                && self.last_end == self.from
+            )
+        )
+        && (self.interval_count == 0 ==> self.from == 0)
+    }
+
+    fn flying_needs_two_crossings(self) -> Bool {
+        self.last_kind == Some(KFlying)
+        ==> (
+            self.last_start_crossing && self.last_end_crossing
+            && self.last_start_epoch == self.last_end_epoch
+        )
+    }
+
+    fn no_flying_across_reset(self) -> Bool {
+        (self.phase == Pit || self.phase == Uncertain || self.phase == Stopped || self.phase == Out)
+        ==> !self.anchor
+    }
+
+    fn arming_never_closes_interval(self) -> Bool {
+        self.last_event == Arm ==> !self.emitted
+    }
+
+    fn movement_does_not_exit_pit(self) -> Bool {
+        (self.last_event == Move && self.previous_phase == Pit) ==> self.phase == Pit
+    }
+
+    fn timer_cannot_exit_reset(self) -> Bool {
+        (
+            self.last_event == Timer
+            && (self.previous_phase == Pit || self.previous_phase == Uncertain)
+            && !self.previous_timer_eligible
+        )
+        ==> (self.phase == self.previous_phase && !self.emitted)
+    }
+
+    fn rejected_clears_anchor(self) -> Bool {
+        self.last_event == Rejected
+        ==> (
+            !self.anchor
+            && (self.phase == Pit || self.phase == Uncertain || self.phase == Stopped)
+        )
+    }
+
+    fn pit_exit_requires_evidence(self) -> Bool {
+        (self.previous_phase == Pit && self.phase != Pit && self.phase != Stopped)
+        ==> self.last_event == ExitConfirmed
+    }
+
+    fn track_stop_never_pit(self) -> Bool {
+        self.last_event == TrackStop ==> (self.phase == Stopped && !self.anchor)
+    }
+
+    fn stopped_cannot_fly(self) -> Bool {
+        (self.previous_phase == Stopped && self.last_event != ExitConfirmed)
+        ==> (self.phase == Stopped && !self.anchor)
+    }
+
+    fn confirmed_pit_entry_clears_anchor(self) -> Bool {
+        self.last_event == PitEntryConfirmed
+        ==> ((self.phase == Pit || self.phase == Stopped) && !self.anchor)
+    }
+
+    fn end_covers_recording(self) -> Bool {
+        self.ended ==> (self.interval_count > 0 && self.last_end == self.now)
+    }
+
+    fn track_has_anchor(self) -> Bool {
+        self.phase == Track ==> self.anchor
+    }
+
+    fn anchor_matches_epoch(self) -> Bool {
+        self.anchor ==> (self.anchor_epoch == self.epoch && self.phase == Track)
+    }
+}
+
+// Exhaustive bounded model (all 14 invariants must hold).
+model lap_state_bounded {
+    const MAX_STEPS = 5;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::bounds_ok,
+        State::flying_needs_two_crossings,
+        State::no_flying_across_reset,
+        State::arming_never_closes_interval,
+        State::movement_does_not_exit_pit,
+        State::timer_cannot_exit_reset,
+        State::rejected_clears_anchor,
+        State::pit_exit_requires_evidence,
+        State::track_stop_never_pit,
+        State::stopped_cannot_fly,
+        State::confirmed_pit_entry_clears_anchor,
+        State::end_covers_recording,
+        State::track_has_anchor,
+        State::anchor_matches_epoch,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Unbounded inductive proof model (MAX_STEPS = 0 means arbitrary trace length).
+model lap_state_unbounded {
+    const MAX_STEPS = 0;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::bounds_ok,
+        State::flying_needs_two_crossings,
+        State::no_flying_across_reset,
+        State::arming_never_closes_interval,
+        State::movement_does_not_exit_pit,
+        State::timer_cannot_exit_reset,
+        State::rejected_clears_anchor,
+        State::pit_exit_requires_evidence,
+        State::track_stop_never_pit,
+        State::stopped_cannot_fly,
+        State::confirmed_pit_entry_clears_anchor,
+        State::end_covers_recording,
+        State::track_has_anchor,
+        State::anchor_matches_epoch,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+// Negative mutation models: prove each invariant catches its bug class.
+model bad_arming {
+    const MAX_STEPS = 4;
+    const ARM_AS_CROSSING = true;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::arming_never_closes_interval];
+    deadlock = false;
+    expect = invariant(State::arming_never_closes_interval);
+}
+
+model bad_movement {
+    const MAX_STEPS = 4;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = true;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::movement_does_not_exit_pit];
+    deadlock = false;
+    expect = invariant(State::movement_does_not_exit_pit);
+}
+
+model bad_pit_crossing {
+    const MAX_STEPS = 4;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = true;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::pit_exit_requires_evidence];
+    deadlock = false;
+    expect = invariant(State::pit_exit_requires_evidence);
+}
+
+model bad_pit_entry {
+    const MAX_STEPS = 4;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::confirmed_pit_entry_clears_anchor];
+    deadlock = false;
+    expect = invariant(State::confirmed_pit_entry_clears_anchor);
+}
+
+model bad_rejected {
+    const MAX_STEPS = 4;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = true;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = false;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::rejected_clears_anchor];
+    deadlock = false;
+    expect = invariant(State::rejected_clears_anchor);
+}
+
+model bad_track_stop {
+    const MAX_STEPS = 4;
+    const ARM_AS_CROSSING = false;
+    const MOVEMENT_EXITS_PIT = false;
+    const REJECTED_AS_CROSSING = false;
+    const PIT_COUNTER_AS_CROSSING = false;
+    const TRACK_STOP_AS_PIT = true;
+    const PIT_ENTRY_AS_CROSSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::track_stop_never_pit];
+    deadlock = false;
+    expect = invariant(State::track_stop_never_pit);
+}

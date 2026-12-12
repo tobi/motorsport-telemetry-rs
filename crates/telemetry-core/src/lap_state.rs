@@ -73,18 +73,21 @@ impl Phase {
                     _ => LapKind::Uncertain,
                 })
             }
-            Event::Crossing => {
-                if !matches!(before, Self::Pit | Self::Stopped) {
+            Event::Crossing => match before {
+                Self::Pit | Self::Stopped => None,
+                Self::Initial | Self::Out => {
                     *self = Self::OnTrack;
+                    Some(LapKind::Out)
                 }
-                Some(match before {
-                    Self::Initial | Self::Out => LapKind::Out,
-                    Self::OnTrack => LapKind::Flying,
-                    Self::Pit => LapKind::Pit,
-                    Self::Stopped => LapKind::Stopped,
-                    Self::Uncertain => LapKind::Uncertain,
-                })
-            }
+                Self::OnTrack => {
+                    *self = Self::OnTrack;
+                    Some(LapKind::Flying)
+                }
+                Self::Uncertain => {
+                    *self = Self::OnTrack;
+                    Some(LapKind::Uncertain)
+                }
+            },
             Event::Reset { stationary } => {
                 if before == Self::Stopped {
                     return None;
@@ -179,5 +182,138 @@ mod tests {
             }
         }
         walk(Phase::Initial, 7);
+    }
+
+    #[test]
+    fn phase_apply_conforms_to_spock_spec() {
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        fn phase_str(p: Phase) -> &'static str {
+            match p {
+                Phase::Initial => "Initial",
+                Phase::Out => "Out",
+                Phase::OnTrack => "Track",
+                Phase::Pit => "Pit",
+                Phase::Uncertain => "Uncertain",
+                Phase::Stopped => "Stopped",
+            }
+        }
+
+        fn kind_json(k: Option<LapKind>) -> &'static str {
+            match k {
+                None => "null",
+                Some(LapKind::Out) => "{\"Some\":\"KOut\"}",
+                Some(LapKind::Flying) => "{\"Some\":\"KFlying\"}",
+                Some(LapKind::In) => "{\"Some\":\"KIn\"}",
+                Some(LapKind::OutIn) => "{\"Some\":\"KOutIn\"}",
+                Some(LapKind::Pit) => "{\"Some\":\"KPit\"}",
+                Some(LapKind::Uncertain) => "{\"Some\":\"KUncertain\"}",
+                Some(LapKind::Stopped) => "{\"Some\":\"KStopped\"}",
+                Some(LapKind::Unknown) => panic!("reducer must never emit Unknown"),
+            }
+        }
+
+        fn event_name(e: Event) -> &'static str {
+            match e {
+                Event::Crossing => "Counter",
+                Event::RejectedCrossing => "Rejected",
+                Event::Reset { stationary: true } => "PitReset",
+                Event::Reset { stationary: false } => "Reset",
+                Event::Rearm => "Arm",
+                Event::Departure => "ExitConfirmed",
+                Event::TrackStop => "TrackStop",
+                Event::PitEntry => "PitEntryConfirmed",
+                Event::End => "End",
+            }
+        }
+
+        let spock = Command::new("spock").arg("--version").output();
+        if spock.is_err() {
+            // Skip external binary check outside the Nix devShell; unit tests still run.
+            return;
+        }
+
+        let spec =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/lap_state.spock");
+
+        // Prefix paths reaching every Phase from Phase::Initial.
+        let prefixes: &[(&str, &[Event])] = &[
+            ("Initial", &[]),
+            ("OnTrack", &[Event::Crossing]),
+            ("Pit", &[Event::Reset { stationary: true }]),
+            ("Uncertain", &[Event::Reset { stationary: false }]),
+            ("Stopped", &[Event::TrackStop]),
+            (
+                "Out",
+                &[Event::Reset { stationary: true }, Event::Departure],
+            ),
+        ];
+
+        let all_events = [
+            Event::Crossing,
+            Event::RejectedCrossing,
+            Event::Reset { stationary: true },
+            Event::Reset { stationary: false },
+            Event::Rearm,
+            Event::Departure,
+            Event::TrackStop,
+            Event::PitEntry,
+            Event::End,
+        ];
+
+        for (label, prefix) in prefixes {
+            for &event in &all_events {
+                let mut phase = Phase::Initial;
+                let mut last_kind: Option<LapKind> = None;
+                let mut trace = String::from(
+                    "{\"state\":{\"phase\":\"Initial\",\"emitted\":false,\"last_kind\":null}}\n",
+                );
+                for &step in prefix.iter().chain(std::iter::once(&event)) {
+                    let out = phase.apply(step);
+                    let emitted = out.is_some();
+                    if emitted {
+                        last_kind = out;
+                    }
+                    let _ = writeln!(
+                        trace,
+                        "{{\"action\":\"step\",\"args\":[\"{}\"],\"state\":{{\"phase\":\"{}\",\"emitted\":{},\"last_kind\":{}}}}}",
+                        event_name(step),
+                        phase_str(phase),
+                        emitted,
+                        kind_json(last_kind),
+                    );
+                }
+
+                let mut child = Command::new("spock")
+                    .args([
+                        "trace",
+                        spec.to_str().unwrap(),
+                        "-",
+                        "--model",
+                        "lap_state_unbounded",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(trace.as_bytes())
+                    .unwrap();
+                let output = child.wait_with_output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "spock trace divergence from {label} on {:?}:\ntrace:\n{trace}\nstdout:\n{}\nstderr:\n{}",
+                    event,
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                );
+            }
+        }
     }
 }
