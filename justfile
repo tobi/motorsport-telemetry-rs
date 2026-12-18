@@ -59,6 +59,10 @@ cross-musl:
 cross-arm64:
     nix build .#motorsport-telemetry-aarch64-linux
 
+# Cross-compile static Linux aarch64 musl CLI via Nix.
+cross-arm64-musl:
+    nix build .#motorsport-telemetry-aarch64-linux-musl
+
 # Cross-compile Windows x86_64 CLI (.exe) via Nix.
 cross-windows:
     nix build .#motorsport-telemetry-x86_64-windows

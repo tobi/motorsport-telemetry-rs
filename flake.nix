@@ -83,6 +83,11 @@
             motorsport-telemetry-aarch64-linux = mkPackage pkgs.pkgsCross.aarch64-multiplatform {
               doCheck = false;
             };
+            motorsport-telemetry-aarch64-linux-musl =
+              mkPackage pkgs.pkgsCross.aarch64-multiplatform-musl.pkgsStatic
+                {
+                  doCheck = false;
+                };
             motorsport-telemetry-x86_64-windows = mkPackage pkgs.pkgsCross.mingw-msvcrt-x86_64 {
               doCheck = false;
             };
