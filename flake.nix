@@ -25,39 +25,46 @@
       perSystem = lib.genAttrs systems;
       workspaceVersion = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
 
+      mkPackage =
+        targetPkgs:
+        {
+          doCheck ? true,
+        }:
+        targetPkgs.rustPlatform.buildRustPackage {
+          pname = "motorsport-telemetry";
+          version = workspaceVersion;
+          src = lib.cleanSource ./.;
+          cargoLock.lockFile = ./Cargo.lock;
+          nativeBuildInputs = [ targetPkgs.buildPackages.pkg-config ];
+          buildInputs = [ targetPkgs.zstd ];
+          TZDIR = "${targetPkgs.buildPackages.tzdata}/share/zoneinfo";
+          inherit doCheck;
+
+          cargoBuildFlags = [
+            "-p"
+            "motorsport-telemetry"
+            "--bin"
+            "motorsport-telemetry"
+          ];
+          cargoTestFlags = [
+            "--workspace"
+            "--all-targets"
+          ];
+
+          meta = {
+            description = "Unified Rust CLI and library for motorsport telemetry formats (PDS, MoTeC LD, VBO, AiM MP4, .telemetry)";
+            homepage = "https://github.com/tobi/motorsport-telemetry-rs";
+            license = lib.licenses.mit;
+            mainProgram = "motorsport-telemetry";
+            platforms = lib.platforms.unix ++ lib.platforms.windows;
+          };
+        };
+
       forSystem =
         system:
         let
           pkgs = import nixpkgs { inherit system; };
-
-          spockVersion = "0.16.0";
-          spockSources = {
-            x86_64-linux = {
-              url = "https://github.com/leostera/spock/releases/download/v${spockVersion}/spock-x86_64-unknown-linux-musl.tar.gz";
-              sha256 = "42a763ad81e02e09602b8cb2dfb3a19297e69ad5bd2b0f24a077dad1ea5f0b8d";
-            };
-            aarch64-linux = {
-              url = "https://github.com/leostera/spock/releases/download/v${spockVersion}/spock-aarch64-unknown-linux-musl.tar.gz";
-              sha256 = "b561c9882210d56e11120732832b9d533ca60f95005ad021d92822e29278758f";
-            };
-            x86_64-darwin = {
-              url = "https://github.com/leostera/spock/releases/download/v${spockVersion}/spock-x86_64-apple-darwin.tar.gz";
-              sha256 = "b255c9a00ba2876e3be99c6d8651d4dc16a2d9bd7de083a0fbfb543b8fedcc92";
-            };
-            aarch64-darwin = {
-              url = "https://github.com/leostera/spock/releases/download/v${spockVersion}/spock-aarch64-apple-darwin.tar.gz";
-              sha256 = "026710743c053cb3920ae4b8332eafd1c7e1a08d5dd32957ae31d297b709d603";
-            };
-          };
-          spock = pkgs.stdenvNoCC.mkDerivation {
-            pname = "spock";
-            version = spockVersion;
-            src = pkgs.fetchurl spockSources.${system};
-            sourceRoot = ".";
-            installPhase = ''
-              install -Dm755 spock "$out/bin/spock"
-            '';
-          };
+          spock = pkgs.callPackage ./nix/spock.nix { };
 
           commonArgs = {
             pname = "motorsport-telemetry";
@@ -69,29 +76,17 @@
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           };
 
-          motorsport-telemetry = pkgs.rustPlatform.buildRustPackage (
-            commonArgs
-            // {
-              cargoBuildFlags = [
-                "-p"
-                "motorsport-telemetry"
-                "--bin"
-                "motorsport-telemetry"
-              ];
-              cargoTestFlags = [
-                "--workspace"
-                "--all-targets"
-              ];
+          motorsport-telemetry = mkPackage pkgs { };
 
-              meta = {
-                description = "Unified Rust CLI and library for motorsport telemetry formats (PDS, MoTeC LD, VBO, AiM MP4, .telemetry)";
-                homepage = "https://github.com/tobi/motorsport-telemetry-rs";
-                license = lib.licenses.mit;
-                mainProgram = "motorsport-telemetry";
-                platforms = lib.platforms.unix;
-              };
-            }
-          );
+          crossPackages = lib.optionalAttrs (system == "x86_64-linux") {
+            motorsport-telemetry-x86_64-linux-musl = mkPackage pkgs.pkgsStatic { doCheck = false; };
+            motorsport-telemetry-aarch64-linux = mkPackage pkgs.pkgsCross.aarch64-multiplatform {
+              doCheck = false;
+            };
+            motorsport-telemetry-x86_64-windows = mkPackage pkgs.pkgsCross.mingw-msvcrt-x86_64 {
+              doCheck = false;
+            };
+          };
 
           clippy = pkgs.rustPlatform.buildRustPackage (
             commonArgs
@@ -127,7 +122,7 @@
           nixfmtCheck =
             pkgs.runCommand "motorsport-telemetry-nixfmt" { nativeBuildInputs = [ pkgs.nixfmt ]; }
               ''
-                nixfmt --check ${./flake.nix}
+                nixfmt --check ${./flake.nix} ${./nix/spock.nix}
                 touch "$out"
               '';
 
@@ -154,6 +149,7 @@
             pkgs
             spock
             motorsport-telemetry
+            crossPackages
             clippy
             fmt
             nixfmtCheck
@@ -170,7 +166,9 @@
         {
           default = p.motorsport-telemetry;
           motorsport-telemetry = p.motorsport-telemetry;
+          spock = p.spock;
         }
+        // p.crossPackages
       );
 
       apps = perSystem (system: {
@@ -196,11 +194,17 @@
               pkg-config
               zstd
               nixfmt
+              just
+              mold
+              jq
               z3
               p.spock
             ];
             TZDIR = "${p.pkgs.tzdata}/share/zoneinfo";
             RUST_SRC_PATH = "${p.pkgs.rustPlatform.rustLibSrc}";
+            RUST_BACKTRACE = "1";
+            LANG = "C.UTF-8";
+            LC_ALL = "C.UTF-8";
           };
         }
       );
