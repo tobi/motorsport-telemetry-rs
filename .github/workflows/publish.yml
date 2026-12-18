@@ -22,8 +22,32 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          crates=(
+            motorsport-track-atlas
+            motorsport-telemetry-core
+            aim-telemetry
+            cosworth-telemetry
+            motec-telemetry
+            racelogic-telemetry
+            telemetry-format
+            telemetry-passes
+            motorsport-telemetry
+          )
+          pending=()
+          for c in "${crates[@]}"; do
+            if cargo info --registry crates-io "$c@$version" >/dev/null 2>&1; then
+              echo "Skipping $c@$version (already on crates.io)"
+            else
+              pending+=(-p "$c")
+            fi
+          done
+          if [ "${#pending[@]}" -eq 0 ]; then
+            echo "All workspace crates at $version are already published."
+            exit 0
+          fi
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            cargo publish --workspace --dry-run
+            cargo publish "${pending[@]}" --dry-run
           else
-            cargo publish --workspace
+            cargo publish "${pending[@]}"
           fi
