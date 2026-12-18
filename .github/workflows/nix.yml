@@ -28,3 +28,5 @@ jobs:
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - run: nix flake check --accept-flake-config
       - run: nix build --accept-flake-config --print-out-paths
+      - if: runner.os == 'Linux'
+        run: nix build --accept-flake-config .#motorsport-telemetry-aarch64-linux --print-out-paths
