@@ -42,8 +42,10 @@ metadata scan back into a full decode.
 
 The facade loads adjacent `TRACK.yml` by default; `OpenOptions::root_path`
 enables ancestor traversal within a canonical directory boundary, and
-`ignore_track_yml` disables external metadata. Root-to-leaf defaults and
-ordered relative-path glob overrides merge into `FileMetadata::extra`. The
+`ignore_track_yml` disables external metadata. Root-to-leaf defaults,
+ordered relative-path glob overrides, conditional `when` rules (`folder`,
+`path`, `year`, `tags`, and already-resolved metadata fields), and additive
+`add_tags` / `remove_tags` merge into `FileMetadata::extra`. The
 legacy YAML `schema` key is ignored. This is descriptive metadata, not
 channels: project onto identity only AFTER native clock/placement derivation.
 Never change UTC, session keys, samples, IDs, laps, or video offsets. Core
@@ -81,8 +83,10 @@ laps only. Never select a fastest lap by duration alone, never treat a confirmed
 reset as a glitch to skip, and never emit an unclassified lap from
 `read_source_metadata`. MTJ stores stint/stint_lap/kind at tuple positions 5–7;
 all readers expose the same classified lap model. Boundary evidence persists
-at tuple positions 8–9. The reducer contract and reproducible TLC checks live
-in `specs/laps/`; changes must preserve its invariants and regression tests.
+at tuple positions 8–9. The reducer contract lives in `specs/laps/` (TLA+) and `spec/lap_state.spock`
+(Spock bounded check, unbounded inductive proof, and `spock trace` conformance
+test); changes must preserve its invariants and regression tests. Run `spock`
+checks via `nix develop` or `nix flake check`.
 
 ## Processing passes
 

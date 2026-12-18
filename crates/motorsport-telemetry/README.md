@@ -30,6 +30,8 @@ motorsport-telemetry inspect ~/Documents/Telemetry --mask '**/*.pds'
 motorsport-telemetry help inspect
 motorsport-telemetry convert recording.pds
 motorsport-telemetry convert recording.pds recording.telemetry.jsonl
+motorsport-telemetry merge --dry-run --json recording.pds video.mp4
+motorsport-telemetry merge recording.pds video.mp4 merged.telemetry
 motorsport-telemetry verify recording.telemetry recording.telemetry.jsonl recording.telemetry.jsonl.zstd
 ```
 
@@ -75,8 +77,9 @@ ignore_track_yml }`: the optional ancestor root bounds parent traversal, and
 the flag skips all external YAML. Values merge into `FileMetadata.extra` and
 recognized identity fields, never into channels or clocks.
 
-See [TRACK.yml](../../docs/TRACK_YML.md) for merge rules, glob overrides,
-driver mappings, and CLI examples.
+See [TRACK.yml](../../docs/TRACK_YML.md) for merge rules, glob and conditional
+`when` overrides (`folder`, `year`, metadata fields), additive tags, driver
+mappings, and CLI examples.
 
 ## Multi-file sessions
 
