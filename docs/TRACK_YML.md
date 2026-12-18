@@ -90,8 +90,66 @@ relative to the directory containing that `TRACK.yml`. Use `/` separators:
 `*` does not cross a separator; `**` does. `?`, character classes, and brace
 alternatives are also supported by `globset`. Absolute paths, `..`, and
 backslash separators are rejected. Matching tests the one recording path;
-it does not enumerate subdirectories. Rules may contain only `match` and a
-`metadata` mapping; nested `overrides` are not supported.
+it does not enumerate subdirectories.
+
+### Conditional rules (`when`) and additive tags (`add_tags` / `remove_tags`)
+
+Rules may use `when` in place of (or alongside) `match`, and may use
+`add_tags` / `remove_tags` in place of (or alongside) `metadata`. Rules are
+evaluated root-to-leaf in list order, so later rules (and child `TRACK.yml`
+files) see metadata and tags already resolved by earlier rules:
+
+```yaml
+car:
+  class: LMP2
+
+overrides:
+  # Matches current folder or any parent/sub folder within root containing "#11"
+  - when:
+      folder: '#11'
+    metadata:
+      car:
+        number: '11'
+    add_tags: ['car-11']
+
+  # Combines a folder substring with already-resolved metadata fields
+  - when:
+      folder: IMSA
+      car.class: LMP2
+    metadata:
+      series: IMSA WeatherTech SportsCar Championship
+    add_tags: ['IMSA', 'LMP2']
+
+  # Conditional driver ID mapping
+  - when:
+      car.number: '11'
+      car.class: LMP2
+      series: '*IMSA*'
+      year: 2026
+    metadata:
+      driver:
+        mappings:
+          '1': Tobi
+```
+
+All keys inside `when` are combined with logical AND (a list value under one
+key is OR, except `tags`, which requires all listed tags):
+
+- `folder`: case-insensitive substring (or glob if `*`/`?`/`[`/`{` present)
+  matched against every directory name from `root_path` inclusive through the
+  recording's own directory inclusive (so rules apply to the current folder and
+  all subfolders).
+- `path`: case-insensitive substring or glob matched against the recording path
+  relative to the `TRACK.yml` directory.
+- `year`: matches resolved `year`, `archive.event_date` / `date` prefix, or any
+  folder/file name containing that year.
+- `tag` / `tags`: checks tags accumulated in `tags`.
+- Any dotted key (`car.class`, `car.number`, `series`, …) or nested mapping
+  (`car: { class: LMP2, number: '11' }`): case-insensitive exact or glob match
+  against already-resolved metadata fields.
+
+Rules may contain only `match`, `when`, `metadata`, `add_tags`, and
+`remove_tags`; nested `overrides` are not supported.
 
 ## Rust
 
