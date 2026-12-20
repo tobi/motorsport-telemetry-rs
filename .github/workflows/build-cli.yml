@@ -23,7 +23,7 @@ jobs:
             os: windows-latest
             executable: target/release/motorsport-telemetry.exe
           - name: macOS arm64
-            os: macos-14
+            os: macos-latest
             executable: target/release/motorsport-telemetry
     runs-on: ${{ matrix.os }}
 

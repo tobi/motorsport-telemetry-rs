@@ -24,8 +24,8 @@ Video files remain separate; their timestamps and references are preserved.
 
 ## CLI
 
-Install to `~/.local/bin` with `make install` (override `PREFIX` as needed),
-or run through Cargo:
+Install from crates.io with `cargo install motorsport-telemetry`, from source
+with `just install` / `make install`, or run via Nix (`nix run github:tobi/motorsport-telemetry-rs`):
 
 ```sh
 cargo run -p motorsport-telemetry -- inspect recording.mp4
