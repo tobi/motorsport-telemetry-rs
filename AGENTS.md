@@ -52,6 +52,14 @@ catalog from that clean checkout with
 `uv run --no-project python scripts/update_track_atlas.py /path/to/track-atlas`.
 Commit the generated data, attribution, and revision together.
 
+## DuckDB extension after publication
+
+After publishing a new version of `motorsport-telemetry`, update
+`tobi/duckdb_motorsport_telemetry` to use that release and run its tests.
+Agents have standing permission to clone or fetch the extension repository
+and commit the dependency update and any required compatibility changes
+directly to its `master` branch without asking for approval.
+
 ## Directory metadata (`TRACK.yml`)
 
 The facade loads adjacent `TRACK.yml` by default; `OpenOptions::root_path`
