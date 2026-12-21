@@ -226,6 +226,40 @@ fn nulls_mask_identity_and_driver_wildcards() {
 }
 
 #[test]
+fn license_follows_the_numeric_driver_id_and_masks_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = recording(temp.path());
+    let raw = read_metadata(&path).unwrap();
+    assert_eq!(raw.driver_license_for_id(3.0), "Not Rated");
+    yaml(
+        temp.path(),
+        "driver: {license: Silver, licenses: {3: Gold}}",
+    );
+    let single = read_metadata(&path).unwrap();
+    assert_eq!(single.driver_license_for_id(1.0), "Silver");
+    assert_eq!(single.driver_license_for_id(3.0), "Gold");
+    yaml(
+        temp.path(),
+        "driver:
+  mappings: {3: Alex, 4: Sam}
+  license: Gold
+  licenses: {3: Bronze, 4: Platinum, '02.500': Gold, 6: null, 7: Not Rated, '*': Silver}
+",
+    );
+    let m = read_metadata(&path).unwrap();
+    assert_eq!(m.driver_name_for_id(3.0), Some("Alex"));
+    assert_eq!(m.driver_license_for_id(3.0), "Bronze");
+    assert_eq!(m.driver_license_for_id(4.0), "Platinum");
+    assert_eq!(m.driver_license_for_id(2.5), "Gold");
+    assert_eq!(m.driver_license_for_id(5.0), "Silver");
+    for id in [6.0, 7.0, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(m.driver_license_for_id(id), "Not Rated");
+    }
+    assert_eq!(m.driver_ids, raw.driver_ids);
+    assert_eq!(m.driver_stints, raw.driver_stints);
+}
+
+#[test]
 fn malformed_metadata_and_unmatched_bad_rules_fail_with_a_path() {
     let temp = tempfile::tempdir().unwrap();
     let path = recording(temp.path());
@@ -234,6 +268,11 @@ fn malformed_metadata_and_unmatched_bad_rules_fail_with_a_path() {
         "- not a mapping",
         "event: first\nevent: duplicate\n",
         "driver: []\n",
+        "driver: {license: Expert}",
+        "driver: {licenses: Gold}",
+        "driver: {licenses: {0: Bronze}}",
+        "driver: {licenses: {1: 2}}",
+        "overrides: [{match: '*.vbo', metadata: {driver: {licenses: {1: Pro}}}}]",
         "track: {name: []}",
         "overrides: {}",
         "overrides: null",
@@ -262,7 +301,7 @@ fn malformed_metadata_and_unmatched_bad_rules_fail_with_a_path() {
 fn metadata_survives_views_passes_conversion_and_header_only_reads() {
     let temp = tempfile::tempdir().unwrap();
     let path = recording(temp.path());
-    yaml(temp.path(), "event: TRACK event\nsession: FP1\ntrack: {name: Other venue}\ncustom: {items: [one, 2, null], flag: true}\n");
+    yaml(temp.path(), "event: TRACK event\ndriver: {licenses: {3: Gold}}\nsession: FP1\ntrack: {name: Other venue}\ncustom: {items: [one, 2, null], flag: true}\n");
     let source = open(&path).unwrap();
     let expected = source.metadata();
     let arc = Arc::new(source);
@@ -302,6 +341,7 @@ fn metadata_survives_views_passes_conversion_and_header_only_reads() {
     .unwrap();
     yaml(&output, "session: Header-only override\n");
     let header = read_metadata(&plain).unwrap();
+    assert_eq!(header.driver_license_for_id(3.0), "Gold");
     assert_eq!(header.identity.session, "Header-only override");
     assert_eq!(header.identity.event, expected.identity.event);
     assert!(open(&plain).is_err());

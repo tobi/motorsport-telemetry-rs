@@ -756,6 +756,23 @@ fn matches_path(
     Ok(matched)
 }
 
+fn validate_license(path: &Path, key: &str, value: &Value) -> Result<(), TrackMetadataError> {
+    if value.is_null()
+        || value.as_str().is_some_and(|s| {
+            s.trim().is_empty() || crate::DRIVER_LICENSE_LEVELS.contains(&s.trim())
+        })
+    {
+        return Ok(());
+    }
+    Err(invalid(
+        path,
+        format!(
+            "{key} must be one of {} or null",
+            crate::DRIVER_LICENSE_LEVELS.join(", ")
+        ),
+    ))
+}
+
 fn validate_metadata(map: &MetadataMap, path: &Path) -> Result<(), TrackMetadataError> {
     let text = |name: &str, value: &Value| {
         if value.is_string() || value.is_number() || value.is_null() {
@@ -782,6 +799,30 @@ fn validate_metadata(map: &MetadataMap, path: &Path) -> Result<(), TrackMetadata
                 .ok_or_else(|| invalid(path, format!("{key} must be a mapping or null")))?;
             if let Some(name) = fields.get("name") {
                 text(&format!("{key}.name"), name)?;
+            }
+        }
+    }
+    if let Some(driver) = map.get("driver") {
+        if let Some(level) = driver.get("license") {
+            validate_license(path, "driver.license", level)?;
+        }
+        if let Some(levels) = driver.get("licenses").filter(|v| !v.is_null()) {
+            let levels = levels
+                .as_object()
+                .ok_or_else(|| invalid(path, "driver.licenses must be a mapping or null"))?;
+            for (id, level) in levels {
+                if id != "*"
+                    && !id
+                        .trim()
+                        .parse::<f64>()
+                        .is_ok_and(|n| n.is_finite() && n > 0.0)
+                {
+                    return Err(invalid(
+                        path,
+                        format!("driver.licenses.{id} requires a positive driver ID or '*'"),
+                    ));
+                }
+                validate_license(path, &format!("driver.licenses.{id}"), level)?;
             }
         }
     }
@@ -846,6 +887,8 @@ overrides:
       driver:
         mappings:
           '1': Tobi
+        licenses:
+          '1': Bronze
     add_tags: ['tobi-car']
 ",
         )
@@ -894,6 +937,7 @@ overrides:
                 resolved["tags"],
                 json!(["car-11", "IMSA", "LMP2", "tobi-car"])
             );
+            assert_eq!(crate::driver_license_for_id(&resolved, 1.0), "Bronze");
             assert_eq!(driver_name_for_id(&resolved, 1.0), Some("Tobi"));
         }
 
@@ -906,12 +950,17 @@ overrides:
             json!("IMSA WeatherTech SportsCar Championship")
         );
         assert_eq!(resolved_29["tags"], json!(["car-29", "IMSA", "LMP2"]));
+        assert_eq!(crate::driver_license_for_id(&resolved_29, 1.0), "Not Rated");
         assert_eq!(driver_name_for_id(&resolved_29, 1.0), None);
 
         let layers_2025 = load_track_metadata(&rec_2025, &opts).unwrap();
         let mut resolved_2025 = MetadataMap::new();
         layers_2025.apply_to(&mut resolved_2025);
         assert_eq!(resolved_2025["car"]["number"], json!("11"));
+        assert_eq!(
+            crate::driver_license_for_id(&resolved_2025, 1.0),
+            "Not Rated"
+        );
         assert_eq!(driver_name_for_id(&resolved_2025, 1.0), None);
     }
 

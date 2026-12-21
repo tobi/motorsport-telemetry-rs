@@ -9,6 +9,9 @@ use serde_json::Value;
 /// Arbitrary structured file metadata, with string keys and JSON values.
 pub type MetadataMap = serde_json::Map<String, Value>;
 
+/// Accepted FIA driver categories and the local unrated value for `TRACK.yml`.
+pub const DRIVER_LICENSE_LEVELS: &[&str] = &["Bronze", "Silver", "Gold", "Platinum", "Not Rated"];
+
 /// Recursively overlays maps, replacing other values (including arrays).
 ///
 /// Missing keys inherit; blank strings are ignored, as in Omatrack. `null`
@@ -92,6 +95,11 @@ impl FileMetadata {
     pub fn driver_name_for_id(&self, driver_id: f64) -> Option<&str> {
         driver_name_for_id(&self.extra, driver_id)
     }
+
+    /// Resolves a driver's FIA category, defaulting to `Not Rated`.
+    pub fn driver_license_for_id(&self, driver_id: f64) -> &str {
+        driver_license_for_id(&self.extra, driver_id)
+    }
 }
 
 /// Resolve a positive numeric driver code through a metadata map's mappings.
@@ -99,25 +107,44 @@ impl FileMetadata {
 /// Exact numeric aliases (including fractional IDs) precede the wildcard;
 /// the last sorted alias wins. Invalid IDs do not use the wildcard. Explicit
 /// nulls and blank exact names mask it. This helper never changes metadata.
+pub fn driver_name_for_id(metadata: &MetadataMap, driver_id: f64) -> Option<&str> {
+    let mappings = field(metadata, &["driver", "mappings"])?.as_object()?;
+    driver_entry(mappings, driver_id)?
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+/// Resolves `driver.licenses` by numeric ID, then wildcard, then `driver.license`.
+/// Missing, masked or invalid ratings and invalid IDs return `Not Rated`.
+pub fn driver_license_for_id(metadata: &MetadataMap, driver_id: f64) -> &str {
+    if !driver_id.is_finite() || driver_id <= 0.0 {
+        return "Not Rated";
+    }
+    field(metadata, &["driver", "licenses"])
+        .and_then(Value::as_object)
+        .and_then(|licenses| driver_entry(licenses, driver_id))
+        .or_else(|| field(metadata, &["driver", "license"]))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|level| DRIVER_LICENSE_LEVELS.contains(level))
+        .unwrap_or("Not Rated")
+}
+
 #[allow(
     clippy::float_cmp,
     reason = "driver codes are exact identifiers, not measurements"
 )]
-pub fn driver_name_for_id(metadata: &MetadataMap, driver_id: f64) -> Option<&str> {
+fn driver_entry(mappings: &MetadataMap, driver_id: f64) -> Option<&Value> {
     if !driver_id.is_finite() || driver_id <= 0.0 {
         return None;
     }
-    let mappings = field(metadata, &["driver", "mappings"])?.as_object()?;
     // Omatrack canonicalizes sorted mapping keys; the last alias wins.
     let exact = mappings.iter().rev().find_map(|(key, value)| {
         let code = key.trim().parse::<f64>().ok()?;
         (code.is_finite() && code > 0.0 && code == driver_id).then_some(value)
     });
-    exact
-        .or_else(|| mappings.get("*"))?
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+    exact.or_else(|| mappings.get("*"))
 }
 
 #[cfg(test)]

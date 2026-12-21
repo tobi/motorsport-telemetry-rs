@@ -41,7 +41,9 @@ pub use merge::{
     align_sources, merge_sources, AlignmentReport, ChannelMergePolicy, MergeError, MergeOptions,
     MergedSource,
 };
-pub use motorsport_telemetry_core::{driver_name_for_id, MetadataMap};
+pub use motorsport_telemetry_core::{
+    driver_license_for_id, driver_name_for_id, MetadataMap, DRIVER_LICENSE_LEVELS,
+};
 pub use track_audit::{audit_track, TrackAuditOptions, TrackAuditReport, TrackFinding};
 pub use track_metadata::{
     load_track_directory_metadata, load_track_metadata, read_track_metadata_document, OpenOptions,

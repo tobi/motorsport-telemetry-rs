@@ -12,9 +12,12 @@ car:
   class: LMP2
 driver:
   mappings:
-    '1': Tobi
-    '2': Another Driver
+    '1': Alex
+    '2': Sam
     '*': Guest Driver
+  licenses:
+    '1': Bronze
+    '2': Gold
 
 overrides:
   - match: '2026/**'
@@ -168,6 +171,7 @@ let metadata = recording.metadata();
 println!("{}", metadata.identity.session);
 println!("{:?}", metadata.extra.get("car"));
 println!("{:?}", metadata.driver_name_for_id(1.0));
+println!("{}", metadata.driver_license_for_id(1.0));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -205,6 +209,24 @@ are not injected into sample channels or used to rewrite numeric IDs.
 clock. Neither it nor a `date`, `time`, `session`, or track-name override
 changes time alignment or clock-based session grouping.
 
+## FIA driver ratings
+
+Use the same recorded `driver_id` keys in `driver.licenses` and
+`driver.mappings`. The supported [FIA driver categories](https://api.fia.com/sites/default/files/driver_categorisation_regulations_2025_0.pdf)
+are `Bronze`, `Silver`, `Gold` and `Platinum`. The local default is `Not Rated`.
+Ratings are supplied by the document author. The reader does not verify them
+against the FIA register.
+
+For a single driver, set `driver.license` as a default. For shared cars, put
+`licenses` alongside `mappings` in the same folder and year overrides so that
+reused IDs resolve in the context of the recording.
+
+`driver_license_for_id` looks up a positive, finite ID using the same numeric
+aliases as driver names. An exact entry takes precedence over `'*'`, then
+`driver.license`. An explicit `null` or `Not Rated` entry masks those fallbacks.
+An invalid ID or missing rating returns `Not Rated`. The default is applied
+at lookup time, so older recordings need no changes.
+
 ## Decoder-independent resolution and editors
 
 Applications indexing standalone videos or discovery stubs can resolve the
@@ -227,9 +249,10 @@ pub fn load_track_directory_metadata(
 pub fn read_track_metadata_document(path: impl AsRef<Path>, root_path: Option<&Path>)
     -> Result<MetadataMap, TrackMetadataError>;
 pub fn driver_name_for_id(metadata: &MetadataMap, driver_id: f64) -> Option<&str>;
+pub fn driver_license_for_id(metadata: &MetadataMap, driver_id: f64) -> &str;
 ```
 
-`MetadataMap` and the pure driver-name helper are available from both the
+`MetadataMap` and both driver helpers are available from the
 facade and core. `FileMetadata::driver_name_for_id` delegates to that helper,
 including exact/fractional aliases, sorted alias precedence, wildcard fallback,
 invalid-ID rejection and explicit null/blank masks.
