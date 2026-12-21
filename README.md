@@ -131,3 +131,11 @@ native receiver-qualified GPS identifies a facility and the dash reference is
 absent, complete candidates also obey the shortest atlas layout / 120 m/s
 physical floor. This rejects impossible complete laps without setting a slow
 lap cutoff or assuming a layout from GPS alone.
+
+For a bounded NanoClimb experiment on MTJ grid writes, run
+`scripts/nanoclimb-mtj.sh`. It snapshots committed HEAD, tests
+`telemetry-format`, then minimizes the median of five release-mode writes of
+four million samples. The default is one five-minute leg with one worker on
+`vllm/current`. Set `NANOCLIMB` and `NANOCLIMB_NC` to override the
+executables, or `LEGS` and `LEG_SECONDS` to change the search budget. Review
+the printed temporary workspace; candidates never modify the source checkout.

@@ -1,6 +1,6 @@
 //! MTJ/MTX document writers and JSON serialization helpers.
 
-use super::align::{collect_aligned, gcd, snap_spans, snap_up, AlignedSeries};
+use super::align::{collect_aligned, gcd, snap_spans, snap_up, AlignedSeries, SeriesValues};
 use super::json::invalid;
 use super::{
     valid_iana_timezone, HeaderChrome, JsonlRecording, SidecarHeader, DEFAULT_QUANTUM_NS,
@@ -260,12 +260,9 @@ pub(super) fn write_jsonl_document(
             channel_count: aligned.len() as u64,
             sampled_channel_count: aligned
                 .iter()
-                .filter(|series| !series.values.is_empty())
+                .filter(|series| series.values.count() != 0)
                 .count() as u64,
-            sample_count: aligned
-                .iter()
-                .map(|series| series.values.len() as u64)
-                .sum(),
+            sample_count: aligned.iter().map(|series| series.values.count()).sum(),
             fastest_lap_number: metadata.fastest_lap.as_ref().and_then(|fastest| {
                 laps.iter()
                     .find(|lap| {
@@ -281,7 +278,7 @@ pub(super) fn write_jsonl_document(
                     unit: series.unit.clone(),
                     period_ns: series.period_ns,
                     t0_ns: series.t0_ns,
-                    count: series.values.len() as u64,
+                    count: series.values.count(),
                     clock: series.clock.clone(),
                 })
                 .collect(),
@@ -307,7 +304,7 @@ pub(super) fn write_jsonl_document(
         } else {
             None
         };
-        write_channel(&mut writer, series, origin_ns, vis)?;
+        write_channel(&mut writer, source, series, origin_ns, vis)?;
         writer.write_all(b"\n")?;
     }
     for span in &spans {
@@ -625,6 +622,7 @@ fn write_laps(writer: &mut impl Write, laps: &[LapMetadata]) -> Result<(), Telem
 }
 fn write_channel(
     writer: &mut impl Write,
+    source: &dyn TelemetrySource,
     series: &AlignedSeries,
     origin_ns: u64,
     visible: Option<bool>,
@@ -641,13 +639,26 @@ fn write_channel(
         write!(writer, ",\"vis\":{}", u8::from(visible))?;
     }
     writer.write_all(b",\"v\":[")?;
-    for (index, value) in series.values.iter().enumerate() {
-        if index > 0 {
+    let mut first = true;
+    let mut emit = |v| -> Result<(), TelemetryFormatError> {
+        if !first {
             writer.write_all(b",")?;
         }
-        match value {
-            Some(number) => write_number(writer, *number)?,
-            None => writer.write_all(b"null")?,
+        first = false;
+        write_number(writer, v)
+    };
+    match &series.values {
+        SeriesValues::Lattice(values) => {
+            for v in values {
+                emit(v.unwrap_or(f64::NAN))?;
+            }
+        }
+        SeriesValues::Acquisition { index, .. } => {
+            for (i, chunk) in source.channels()[*index].chunks.iter().enumerate() {
+                for local in 0..chunk.sample_count {
+                    emit(source.decode(*index, i, local))?;
+                }
+            }
         }
     }
     writer.write_all(b"]")?;
@@ -742,17 +753,13 @@ pub(super) fn write_number(
         writer.write_all(b"null")?;
         return Ok(());
     }
-    if value == 0.0 {
-        writer.write_all(b"0")?;
+    // Cast-and-compare also handles signed zero. Values that fail the
+    // original integer round-trip test take the float path.
+    let integer = value as i64;
+    if integer as f64 == value {
+        let mut buf = itoa::Buffer::new();
+        writer.write_all(buf.format(integer).as_bytes())?;
         return Ok(());
-    }
-    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
-        let integer = value as i64;
-        if integer as f64 == value {
-            let mut buf = itoa::Buffer::new();
-            writer.write_all(buf.format(integer).as_bytes())?;
-            return Ok(());
-        }
     }
     // A value's incidental binary32 representability is not its source type.
     // Its shortest binary32 decimal can change the binary64 number on read

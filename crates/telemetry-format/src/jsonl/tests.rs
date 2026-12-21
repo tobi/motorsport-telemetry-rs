@@ -1334,8 +1334,11 @@ fn acquisition_preserves_mixed_period_chunks() {
     // 20, 40, 60 ms occupy slots 0, 1, 2, 4, 6; slots 3 and 5 are null.
     let series = collect_aligned(&source, 2, &source.channels[2]).unwrap();
     assert_eq!(series.period_ns, 10_000_000);
+    let align::SeriesValues::Lattice(slots) = series.values else {
+        panic!("expected lattice")
+    };
     assert_eq!(
-        series.values,
+        slots,
         vec![
             Some(1.0),
             Some(2.0),

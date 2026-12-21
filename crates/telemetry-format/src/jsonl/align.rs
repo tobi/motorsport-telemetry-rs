@@ -6,12 +6,25 @@ use crate::write::TelemetryFormatError;
 use motorsport_telemetry_core::LapMetadata;
 use motorsport_telemetry_core::{Channel, ChannelDisplay, ChannelLabel, Span, TelemetrySource};
 
+/// MTX needs materialized lattice slots; MTJ can stream the original chunks.
+pub(super) enum SeriesValues {
+    Lattice(Vec<Option<f64>>),
+    Acquisition { index: usize, count: u64 },
+}
+impl SeriesValues {
+    pub(super) fn count(&self) -> u64 {
+        match self {
+            Self::Lattice(slots) => slots.len() as u64,
+            Self::Acquisition { count, .. } => *count,
+        }
+    }
+}
 pub(super) struct AlignedSeries {
     pub(super) name: String,
     pub(super) unit: String,
     pub(super) t0_ns: u64,
     pub(super) period_ns: u64,
-    pub(super) values: Vec<Option<f64>>,
+    pub(super) values: SeriesValues,
     pub(super) clock: Option<serde_json::Value>,
     pub(super) times: Option<Vec<u64>>,
     pub(super) visible: bool,
@@ -23,7 +36,7 @@ impl AlignedSeries {
         self.clock
             .as_ref()
             .and_then(|v| v["dur"].as_u64())
-            .unwrap_or_else(|| self.t0_ns + self.values.len() as u64 * self.period_ns)
+            .unwrap_or_else(|| self.t0_ns + self.values.count() * self.period_ns)
     }
 }
 /// Lays an MTX 1 sidecar channel onto its single `hz`/`t0` lattice.
@@ -84,7 +97,7 @@ pub(super) fn collect_aligned(
         unit: channel.unit.clone(),
         t0_ns,
         period_ns,
-        values,
+        values: SeriesValues::Lattice(values),
         visible: source.channel_visible().get(index).copied().unwrap_or(true),
         display: source.channel_display(index),
         labels: if source.channel_display(index).plot.is_trace() {

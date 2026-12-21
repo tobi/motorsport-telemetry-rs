@@ -1,5 +1,8 @@
 //! MTJ 2 source-exact acquisition clocks (MTX retains its lattice).
-use super::{align::AlignedSeries, json::invalid};
+use super::{
+    align::{AlignedSeries, SeriesValues},
+    json::invalid,
+};
 use crate::TelemetryFormatError;
 use motorsport_telemetry_core::{
     Channel, Chunk, SampleTimes, SampleType, TelemetrySource, UnitSource,
@@ -18,18 +21,15 @@ pub(super) fn collect(
     let clock = descriptor(channel, explicit);
     let checked = parse(&clock, &channel.name, &channel.unit, channel.sample_count)?;
     let capacity = usize::try_from(channel.sample_count).unwrap_or(0);
-    let mut values = Vec::with_capacity(capacity);
     let mut times = explicit.then(|| Vec::with_capacity(capacity));
-    for (i, chunk) in channel.chunks.iter().enumerate() {
-        for local in 0..chunk.sample_count {
-            let v = source.decode(index, i, local);
-            values.push(v.is_finite().then_some(v));
-            if let Some(t) = &mut times {
+    if let Some(t) = &mut times {
+        for (i, chunk) in channel.chunks.iter().enumerate() {
+            for local in 0..chunk.sample_count {
                 t.push(source.sample_time_ns(index, i, local));
             }
         }
     }
-    validate_times(&clock, times.as_deref(), values.len())?;
+    validate_times(&clock, times.as_deref(), capacity)?;
     Ok(AlignedSeries {
         name: channel.name.clone(),
         unit: channel.unit.clone(),
@@ -38,7 +38,10 @@ pub(super) fn collect(
             .chunks
             .first()
             .map_or(1, |c| c.sample_period_ns.max(1)),
-        values,
+        values: SeriesValues::Acquisition {
+            index,
+            count: channel.sample_count,
+        },
         visible: source.channel_visible().get(index).copied().unwrap_or(true),
         labels: source.channel_labels(index).to_vec(),
         display: source.channel_display(index),
