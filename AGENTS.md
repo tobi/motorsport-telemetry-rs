@@ -38,6 +38,20 @@ that predate them). Anything added to `FileMetadata` or needed by a metadata
 table function must be written into the header too, or it silently turns the
 metadata scan back into a full decode.
 
+## Track atlas ownership
+
+`tobi/track-atlas` is the source of truth for all circuit data and tooling.
+Agents have standing permission to clone or fetch `tobi/track-atlas` and
+commit changes directly to its `master` branch without asking for approval.
+Make track additions and corrections there first, including layouts, aliases,
+timezones, lengths, geometry, landmarks, imports, and validation.
+`tobi/motorsport-telemetry-rs` is a downstream client only. Never maintain
+supplemental catalogs, track-specific overrides, or third-party track
+importers here. After committing the upstream changes, refresh the embedded
+catalog from that clean checkout with
+`uv run --no-project python scripts/update_track_atlas.py /path/to/track-atlas`.
+Commit the generated data, attribution, and revision together.
+
 ## Directory metadata (`TRACK.yml`)
 
 The facade loads adjacent `TRACK.yml` by default; `OpenOptions::root_path`
