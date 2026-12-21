@@ -317,6 +317,22 @@ impl JsonlRecording {
         path: String,
         mut reader: impl BufRead,
     ) -> Result<Self, TelemetryFormatError> {
+        Self::from_records(path, &mut reader, |reader, buf, expected| {
+            read_line_reused(reader, buf)?
+                .map(|line| deserialize_record_line(line, expected))
+                .transpose()
+        })
+    }
+
+    pub(super) fn from_records<R: BufRead>(
+        path: String,
+        mut reader: R,
+        mut next: impl FnMut(
+            &mut R,
+            &mut String,
+            usize,
+        ) -> Result<Option<DecodedLine>, TelemetryFormatError>,
+    ) -> Result<Self, TelemetryFormatError> {
         let mut line_buf = String::new();
         let ParsedHeader {
             version,
@@ -374,15 +390,14 @@ impl JsonlRecording {
             channel_range: 0..0,
             span_range: 0..0,
         });
-        while let Some(line) = read_line_reused(&mut reader, &mut line_buf)? {
-            if line.is_empty() {
-                return Err(invalid("blank lines are not allowed"));
-            }
+        loop {
             let expected_samples = directory
                 .as_ref()
                 .and_then(|dir| dir.get(channels.len()))
                 .map_or(0, |ch| usize::try_from(ch.sample_count).unwrap_or(0));
-            let decoded = deserialize_record_line(line, expected_samples)?;
+            let Some(decoded) = next(&mut reader, &mut line_buf, expected_samples)? else {
+                break;
+            };
             match decoded {
                 DecodedLine::Channel(raw) => {
                     let (record_origin_ns, record_quantum_ns, record_duration_ns) = current_group
@@ -415,7 +430,7 @@ impl JsonlRecording {
                     channel_index += 1;
                 }
                 DecodedLine::NonChannel => {
-                    let record = parse_json(line)?;
+                    let record = parse_json(line_buf.trim_end())?;
                     let object = record
                         .as_object()
                         .ok_or_else(|| invalid("record must be a JSON object"))?;
@@ -637,7 +652,7 @@ fn parse_sidecar_group_header(
         span_range: span_start..span_start,
     })
 }
-fn parse_span(
+pub(super) fn parse_span(
     object: &Map<String, Value>,
     quantum_ns: u64,
     require_vis: bool,
@@ -806,15 +821,15 @@ fn parse_laps(value: &Value, quantum_ns: u64) -> Result<Vec<LapMetadata>, Teleme
     Ok(laps)
 }
 #[derive(Default)]
-struct RawChannel {
+pub(super) struct RawChannel {
     name: Option<String>,
     hz: Option<Value>,
     t0: Option<Value>,
     unit: Option<String>,
-    values: Option<Vec<f64>>,
+    pub(super) values: Option<Vec<f64>>,
     clock: Option<Value>,
-    times: Option<Vec<u64>>,
-    has_ts: bool,
+    pub(super) times: Option<Vec<u64>>,
+    pub(super) has_ts: bool,
     vis: Option<Value>,
     plt: Option<Value>,
     sc: Option<Value>,
@@ -823,7 +838,7 @@ struct RawChannel {
     lbl: Option<Value>,
 }
 
-enum DecodedLine {
+pub(super) enum DecodedLine {
     Channel(Box<RawChannel>),
     NonChannel,
 }
@@ -1048,7 +1063,7 @@ impl<'de> DeserializeSeed<'de> for RecordLineSeed {
     }
 }
 
-fn deserialize_record_line(
+pub(super) fn deserialize_record_line(
     line: &str,
     expected_samples: usize,
 ) -> Result<DecodedLine, TelemetryFormatError> {

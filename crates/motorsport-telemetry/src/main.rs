@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use telemetry_format::{
@@ -115,6 +116,11 @@ Arguments:
                        next to the input file
 
 Options:
+  --archive            Write a v3 archive instead of a single zstd frame
+  --track-yml FILE     Include an optional TRACK.yml in archive output
+
+  Output *.archive.telemetry selects the seekable v3 ZIP/zstd archive.
+
   --no-passes          Convert the source as-is; run no passes
   --strip-passes       Drop previously applied pass outputs
   --root-path <path>   Load TRACK.yml from this ancestor through the input folder
@@ -270,12 +276,16 @@ fn main() {
         Ok(Command::Convert {
             input,
             output,
+            track_yml,
+            archive,
             passes,
             root_path,
             ignore_track_yml,
         }) => match convert(
             &input,
             output.as_deref(),
+            track_yml.as_deref(),
+            archive,
             passes,
             &OpenOptions {
                 root_path,
@@ -445,6 +455,8 @@ enum Command {
     Convert {
         input: PathBuf,
         output: Option<PathBuf>,
+        track_yml: Option<PathBuf>,
+        archive: bool,
         passes: PassMode,
         root_path: Option<PathBuf>,
         ignore_track_yml: bool,
@@ -576,6 +588,8 @@ fn parse_inspect(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
 }
 
 fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut archive = false;
+    let mut track_yml = None;
     let mut positional = Vec::new();
     let mut passes = PassMode::Apply;
     let mut options = OpenOptions::default();
@@ -585,6 +599,16 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
             return Ok(Command::Help {
                 topic: HelpTopic::Convert,
             });
+        }
+        if argument == "--archive" {
+            archive = true;
+            continue;
+        }
+        if argument == "--track-yml" {
+            track_yml = Some(PathBuf::from(
+                args.next().ok_or("--track-yml needs a file")?,
+            ));
+            continue;
         }
         if argument == "--no-passes" {
             passes = PassMode::Skip;
@@ -607,6 +631,8 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
             input: input.clone(),
             output: None,
             passes,
+            track_yml,
+            archive,
             root_path: options.root_path,
             ignore_track_yml: options.ignore_track_yml,
         }),
@@ -614,6 +640,8 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
             input: input.clone(),
             output: Some(output.clone()),
             passes,
+            track_yml,
+            archive,
             root_path: options.root_path,
             ignore_track_yml: options.ignore_track_yml,
         }),
@@ -1015,10 +1043,32 @@ fn glob_match_bytes(pattern: &[u8], text: &[u8]) -> bool {
 fn convert(
     input: &Path,
     output: Option<&Path>,
+    track_yml: Option<&Path>,
+    archive: bool,
     passes: PassMode,
     options: &OpenOptions,
 ) -> Result<PathBuf, TelemetryError> {
     let dest = output.map_or_else(|| default_telemetry_dest(input), Path::to_path_buf);
+    let archive =
+        archive || track_yml.is_some() || dest.to_string_lossy().ends_with(".archive.telemetry");
+    if archive && !is_telemetry_ext(&dest) {
+        return Err(TelemetryError::Unsupported(
+            "archive output must end in .telemetry".into(),
+        ));
+    }
+    let track = if let Some(yml) = track_yml {
+        let mut bytes = Vec::new();
+        fs::File::open(yml)
+            .and_then(|f| f.take(1_048_577).read_to_end(&mut bytes))
+            .map_err(telemetry_format::TelemetryFormatError::Io)?;
+        motorsport_telemetry::embedded_track_layers(&bytes, &dest)?;
+        Some(bytes)
+    } else {
+        None
+    };
+    let write = |src: &dyn TelemetrySource, output: &Path| {
+        write_converted_as(src, output, &dest, archive, track.as_deref())
+    };
     let file = open_with_options(input, options)?;
     match passes {
         PassMode::Apply => {
@@ -1034,9 +1084,9 @@ fn convert(
                     }
                 }
             }
-            write_converted(&passed, &dest)?;
+            write(&passed, &dest)?;
         }
-        PassMode::Skip => write_converted(&file, &dest)?,
+        PassMode::Skip => write(&file, &dest)?,
         PassMode::Strip => {
             let view = stripped_view(&file);
             if dest == input {
@@ -1048,12 +1098,12 @@ fn convert(
                     .unwrap_or("recording");
                 let temp = dir.join(format!(".{name}.strip-tmp"));
                 // Use the destination suffix, even though the temporary name differs.
-                write_converted_as(&view, &temp, &dest)?;
+                write(&view, &temp)?;
                 drop(view);
                 drop(file);
                 fs::rename(&temp, &dest).map_err(telemetry_format::TelemetryFormatError::Io)?;
             } else {
-                write_converted(&view, &dest)?;
+                write(&view, &dest)?;
             }
         }
     }
@@ -1253,13 +1303,15 @@ fn default_merged_dest(src: &Path) -> PathBuf {
 }
 
 fn write_converted(source: &dyn TelemetrySource, dest: &Path) -> Result<(), TelemetryError> {
-    write_converted_as(source, dest, dest)
+    write_converted_as(source, dest, dest, false, None)
 }
 
 fn write_converted_as(
     source: &dyn TelemetrySource,
     dest: &Path,
     format_path: &Path,
+    archive: bool,
+    track: Option<&[u8]>,
 ) -> Result<(), TelemetryError> {
     if is_jsonl_path(format_path) {
         let compress = is_jsonl_zstd_path(format_path);
@@ -1268,6 +1320,12 @@ fn write_converted_as(
         } else {
             write_jsonl_from_source_with(source, dest, compress)?;
         }
+    } else if archive
+        || format_path
+            .to_string_lossy()
+            .ends_with(".archive.telemetry")
+    {
+        telemetry_format::write_telemetry_archive(source, dest, track)?;
     } else {
         write_telemetry(source, dest)?;
     }
@@ -2175,6 +2233,8 @@ mod tests {
             Ok(Command::Convert {
                 input: PathBuf::from("run.pds"),
                 output: None,
+                track_yml: None,
+                archive: false,
                 passes: PassMode::Apply,
                 root_path: None,
                 ignore_track_yml: false,
@@ -2185,6 +2245,8 @@ mod tests {
             Ok(Command::Convert {
                 input: PathBuf::from("run.pds"),
                 output: None,
+                track_yml: None,
+                archive: false,
                 passes: PassMode::Skip,
                 root_path: None,
                 ignore_track_yml: false,
@@ -2199,6 +2261,8 @@ mod tests {
             Ok(Command::Convert {
                 input: PathBuf::from("run.telemetry"),
                 output: None,
+                track_yml: None,
+                archive: false,
                 passes: PassMode::Strip,
                 root_path: None,
                 ignore_track_yml: false,
@@ -2253,6 +2317,8 @@ mod tests {
                     Command::Convert {
                         input: PathBuf::from("logs/run.pds"),
                         output: None,
+                        track_yml: None,
+                        archive: false,
                         passes: PassMode::Apply,
                         root_path: Some(PathBuf::from("logs")),
                         ignore_track_yml: true,

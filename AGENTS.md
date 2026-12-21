@@ -23,7 +23,7 @@ adding it to the blanket macro and `ViewSource` once.
 A `.telemetry` file is a zstd-compressed MTJ JSONL document. `write_telemetry`
 and CLI `convert` write that by default. `JsonlRecording` is the sole recording
 reader and detects compression from zstd magic, independent of the name.
-Plain UTF-8 JSONL is also accepted. There is no ZIP/FlatBuffers container or
+Plain UTF-8 JSONL is also accepted. The opt-in v3 ZIP/zstd archive is documented in docs/TELEMETRY_ARCHIVE.md; it is not the old native ZIP container. There is no old-container
 migration path; reconvert older archives from their original vendor sources.
 Opening a recording never rewrites it.
 

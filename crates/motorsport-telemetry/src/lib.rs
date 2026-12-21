@@ -46,8 +46,8 @@ pub use motorsport_telemetry_core::{
 };
 pub use track_audit::{audit_track, TrackAuditOptions, TrackAuditReport, TrackFinding};
 pub use track_metadata::{
-    load_track_directory_metadata, load_track_metadata, read_track_metadata_document, OpenOptions,
-    TrackMetadataError, TrackMetadataLayers,
+    embedded_track_layers, load_track_directory_metadata, load_track_metadata,
+    read_track_metadata_document, OpenOptions, TrackMetadataError, TrackMetadataLayers,
 };
 pub use video_links::{
     find_video_recording, find_video_recording_in_catalogs, resolve_linked_videos,
@@ -142,16 +142,69 @@ fn open_with_metadata(
     metadata_only: bool,
 ) -> Result<TelemetryFile, TelemetryError> {
     ensure_supported(path)?;
-    let layers = track_metadata::load(path, options)?;
+    let layers = recording_layers(path, options)?;
     let source = open_native(path, metadata_only)?;
+    Ok(layered_source(source, layers))
+}
+
+fn layered_source(source: TelemetryFile, layers: Vec<MetadataMap>) -> TelemetryFile {
     if layers.iter().all(MetadataMap::is_empty) {
-        return Ok(source);
+        return source;
     }
     let mut view = motorsport_telemetry_core::ViewSource::new(source);
     for layer in layers {
         view = view.with_extra_metadata(&layer);
     }
-    Ok(Box::new(view))
+    Box::new(view)
+}
+
+fn recording_layers(
+    path: &Path,
+    options: &OpenOptions,
+) -> Result<Vec<MetadataMap>, TelemetryError> {
+    let external = track_metadata::load(path, options)?;
+    if is_telemetry(path) {
+        if let Some(bytes) = telemetry_format::archive_track_yml(path)? {
+            let mut layers = embedded_track_layers(&bytes, path)?;
+            layers.extend(external);
+            return Ok(layers);
+        }
+    }
+    Ok(external)
+}
+
+/// Read only the specified ordinal channels of a v3 archive, with normal TRACK.yml precedence.
+/// Ordinals correspond to the entries returned by `telemetry_format::read_channels`.
+pub fn open_archive_channels(
+    path: impl AsRef<Path>,
+    indices: &[usize],
+    options: &OpenOptions,
+) -> Result<TelemetryFile, TelemetryError> {
+    let path = path.as_ref();
+    let layers = recording_layers(path, options)?;
+    Ok(layered_source(
+        Box::new(telemetry_format::open_archive_channels(path, indices)?),
+        layers,
+    ))
+}
+
+/// Select archive channels by their original display names in request order.
+pub fn open_archive_named(
+    path: impl AsRef<Path>,
+    names: &[&str],
+    options: &OpenOptions,
+) -> Result<TelemetryFile, TelemetryError> {
+    let path = path.as_ref();
+    let dir = telemetry_format::read_channels(path)?;
+    let indices = names
+        .iter()
+        .map(|name| {
+            dir.iter()
+                .position(|c| c.name == *name)
+                .ok_or_else(|| TelemetryError::Unsupported(format!("unknown channel {name}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    open_archive_channels(path, &indices, options)
 }
 
 fn ensure_supported(path: &Path) -> Result<(), TelemetryError> {
@@ -208,7 +261,7 @@ pub fn read_metadata_with_options(
 ) -> Result<FileMetadata, TelemetryError> {
     let path = path.as_ref();
     ensure_supported(path)?;
-    let layers = track_metadata::load(path, options)?;
+    let layers = recording_layers(path, options)?;
     let mut metadata = if is_telemetry(path) || is_jsonl_path(path) {
         telemetry_format::read_metadata(path)?
     } else {
@@ -349,6 +402,8 @@ fn verify_jsonl(path: &Path, options: &TrackAuditOptions) -> Result<VerifyReport
         return Err(VerifyError::DecodeFault(diagnostics));
     }
     let extension = opened.is_extension();
+    let magic = file_magic(path);
+    let archive = magic == *b"PK\x03\x04";
     Ok(VerifyReport {
         track_audit: if extension {
             None
@@ -362,10 +417,12 @@ fn verify_jsonl(path: &Path, options: &TrackAuditOptions) -> Result<VerifyReport
         },
         jsonl_version: if extension {
             telemetry_format::JSONL_EXT_VERSION
+        } else if archive {
+            3
         } else {
             JSONL_VERSION
         },
-        compressed: starts_with_zstd(path),
+        compressed: archive || magic == [0x28, 0xb5, 0x2f, 0xfd],
         channels: opened.channels().len(),
         laps: opened.metadata().laps.len(),
         spans: opened.spans().len(),
@@ -396,12 +453,10 @@ fn combine_diagnostics(source: &dyn TelemetrySource) -> Diagnostics {
     combined
 }
 
-fn starts_with_zstd(path: &Path) -> bool {
-    let mut magic = [0u8; 4];
-    fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_ok()
-        && magic == [0x28, 0xB5, 0x2F, 0xFD]
+fn file_magic(path: &Path) -> [u8; 4] {
+    let mut magic = [0; 4];
+    let _ = fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic));
+    magic
 }
 
 /// Format-neutral extensions implemented for every [`TelemetrySource`],

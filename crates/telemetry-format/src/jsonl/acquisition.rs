@@ -16,12 +16,13 @@ pub(super) fn collect(
     source: &dyn TelemetrySource,
     index: usize,
     channel: &Channel,
+    stage_times: bool,
 ) -> Result<AlignedSeries, TelemetryFormatError> {
     let explicit = matches!(source.sample_times(index), SampleTimes::Explicit(_));
     let clock = descriptor(channel, explicit);
     let checked = parse(&clock, &channel.name, &channel.unit, channel.sample_count)?;
     let capacity = usize::try_from(channel.sample_count).unwrap_or(0);
-    let mut times = explicit.then(|| Vec::with_capacity(capacity));
+    let mut times = (explicit && stage_times).then(|| Vec::with_capacity(capacity));
     if let Some(t) = &mut times {
         for (i, chunk) in channel.chunks.iter().enumerate() {
             for local in 0..chunk.sample_count {
@@ -29,7 +30,9 @@ pub(super) fn collect(
             }
         }
     }
-    validate_times(&clock, times.as_deref(), capacity)?;
+    if stage_times {
+        validate_times(&clock, times.as_deref(), capacity)?;
+    }
     Ok(AlignedSeries {
         name: channel.name.clone(),
         unit: channel.unit.clone(),

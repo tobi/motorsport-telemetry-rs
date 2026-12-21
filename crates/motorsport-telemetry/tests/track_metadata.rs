@@ -746,3 +746,40 @@ fn public_resolvers_enforce_canonical_roots_and_metadata_symlink_boundaries() {
     symlink(outside.join("stub.MKV"), child.join("escape.MKV")).unwrap();
     assert!(load_track_metadata(child.join("escape.MKV"), &rooted(&root)).is_err());
 }
+
+#[test]
+fn embedded_track_member_is_optional_portable_and_below_external_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let yml = dir.path().join("embed.yml");
+    fs::write(
+        &yml,
+        "event: Embedded\noverrides:\n  - match: '*.telemetry'\n    metadata: {session: Warmup}\n",
+    )
+    .unwrap();
+    let output = dir.path().join("packed.telemetry");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_motorsport-telemetry"))
+        .args(["convert", "--archive", "--no-passes", "--track-yml"])
+        .arg(&yml)
+        .arg(fixture("synthetic_motec.ld"))
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        telemetry_format::archive_track_yml(&output)
+            .unwrap()
+            .unwrap(),
+        fs::read(&yml).unwrap()
+    );
+    yaml(dir.path(), "event: External\n");
+    let m = read_metadata_with_options(&output, &ignored()).unwrap();
+    assert_eq!(m.extra["event"], "Embedded");
+    assert_eq!(m.extra["session"], "Warmup");
+    assert_eq!(read_metadata(&output).unwrap().extra["event"], "External");
+    let name = telemetry_format::read_channels(&output).unwrap()[0]
+        .name
+        .clone();
+    let one = motorsport_telemetry::open_archive_named(&output, &[&name], &ignored()).unwrap();
+    assert_eq!(one.channels().len(), 1);
+    assert_eq!(one.metadata().extra["session"], "Warmup");
+}

@@ -281,7 +281,11 @@ fn read_document(path: &Path, root: &Path) -> Result<MetadataMap, TrackMetadataE
     if bytes.len() as u64 > MAX_BYTES {
         return Err(invalid(path, "TRACK.yml exceeds 1 MiB"));
     }
-    match yaml::parse(&bytes).map_err(|e| invalid(path, e))? {
+    parse_document(&bytes, path)
+}
+
+fn parse_document(bytes: &[u8], path: &Path) -> Result<MetadataMap, TrackMetadataError> {
+    match yaml::parse(bytes).map_err(|e| invalid(path, e))? {
         Value::Null => Ok(MetadataMap::new()),
         Value::Object(map) => Ok(map),
         _ => Err(invalid(path, "document must be a mapping")),
@@ -837,6 +841,24 @@ fn validate_metadata(map: &MetadataMap, path: &Path) -> Result<(), TrackMetadata
         }
     }
     Ok(())
+}
+
+/// Validate and resolve a TRACK.yml member, using the archive basename as its virtual path.
+pub fn embedded_track_layers(
+    bytes: &[u8],
+    archive: &Path,
+) -> Result<Vec<MetadataMap>, TrackMetadataError> {
+    let path = archive.join("TRACK.yml");
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(invalid(&path, "TRACK.yml exceeds 1 MiB"));
+    }
+    document_layers(
+        &parse_document(bytes, &path)?,
+        archive.file_name().map(Path::new),
+        &[],
+        &mut MetadataMap::new(),
+        &path,
+    )
 }
 
 #[cfg(test)]

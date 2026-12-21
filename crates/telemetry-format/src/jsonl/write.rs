@@ -182,6 +182,31 @@ pub(super) fn write_jsonl_document(
     mut writer: impl Write,
     extension: bool,
 ) -> Result<(), TelemetryFormatError> {
+    let (aligned, origin_ns, spans) = write_prefix(source, &mut writer, extension, true)?;
+    for series in &aligned {
+        let vis = if extension {
+            Some(series.visible)
+        } else if !series.visible {
+            Some(false)
+        } else {
+            None
+        };
+        write_channel(&mut writer, source, series, origin_ns, vis)?;
+        writer.write_all(b"\n")?;
+    }
+    for span in &spans {
+        write_span(&mut writer, span)?;
+        writer.write_all(b"\n")?;
+    }
+    writer.flush()?;
+    Ok(())
+}
+pub(super) fn write_prefix(
+    source: &dyn TelemetrySource,
+    mut writer: impl Write,
+    extension: bool,
+    stage_times: bool,
+) -> Result<(Vec<AlignedSeries>, u64, Vec<Span>), TelemetryFormatError> {
     // Core derives clocks and placement before applying descriptive metadata.
     let metadata = read_source_metadata(source);
     if extension {
@@ -199,7 +224,12 @@ pub(super) fn write_jsonl_document(
     let mut aligned = Vec::new();
     for (index, channel) in source.channels().iter().enumerate() {
         if !extension {
-            aligned.push(super::acquisition::collect(source, index, channel)?);
+            aligned.push(super::acquisition::collect(
+                source,
+                index,
+                channel,
+                stage_times,
+            )?);
         } else if let Some(series) = collect_aligned(source, index, channel) {
             aligned.push(series);
         }
@@ -296,23 +326,7 @@ pub(super) fn write_jsonl_document(
         write_laps(&mut writer, &laps)?;
         writer.write_all(b"\n")?;
     }
-    for series in &aligned {
-        let vis = if extension {
-            Some(series.visible)
-        } else if !series.visible {
-            Some(false)
-        } else {
-            None
-        };
-        write_channel(&mut writer, source, series, origin_ns, vis)?;
-        writer.write_all(b"\n")?;
-    }
-    for span in &spans {
-        write_span(&mut writer, span)?;
-        writer.write_all(b"\n")?;
-    }
-    writer.flush()?;
-    Ok(())
+    Ok((aligned, origin_ns, spans))
 }
 /// Header keys that let a metadata read stop after the header line: how many
 /// channel lines follow (`nc`), how many carry a sample (`nsc`), the total
@@ -620,7 +634,7 @@ fn write_laps(writer: &mut impl Write, laps: &[LapMetadata]) -> Result<(), Telem
     writer.write_all(b"]")?;
     Ok(())
 }
-fn write_channel(
+pub(super) fn write_channel(
     writer: &mut impl Write,
     source: &dyn TelemetrySource,
     series: &AlignedSeries,
@@ -800,7 +814,7 @@ fn write_json_string(writer: &mut impl Write, value: &str) -> Result<(), Telemet
     writer.write_all(b"\"")?;
     Ok(())
 }
-fn write_span(writer: &mut impl Write, span: &Span) -> Result<(), TelemetryFormatError> {
+pub(super) fn write_span(writer: &mut impl Write, span: &Span) -> Result<(), TelemetryFormatError> {
     write!(writer, "{{\"k\":\"s\"")?;
     if !span.name.is_empty() {
         writer.write_all(b",\"n\":")?;

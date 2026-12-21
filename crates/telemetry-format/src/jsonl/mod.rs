@@ -13,6 +13,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 mod acquisition;
+mod archive;
+pub use archive::{archive_track_yml, open_archive_channels, write_telemetry_archive};
 mod align;
 mod json;
 mod read;
@@ -87,7 +89,11 @@ impl JsonlRecording {
         let path = path.as_ref();
         let mut file = File::open(path)?;
         let display = path.to_string_lossy().into_owned();
-        if starts_with_zstd(&mut file)? {
+        let magic = file_magic(&mut file)?;
+        if magic == archive::MAGIC {
+            return archive::open(file, display, None);
+        }
+        if magic == ZSTD_MAGIC {
             let decoder = zstd::Decoder::new(file)?;
             Self::from_reader(
                 display,
@@ -112,7 +118,14 @@ impl JsonlRecording {
         let path = path.as_ref();
         let display = path.to_string_lossy().into_owned();
         let mut file = File::open(path)?;
-        if starts_with_zstd(&mut file)? {
+        let magic = file_magic(&mut file)?;
+        if magic == archive::MAGIC {
+            return Self::header_metadata_from_reader(
+                display,
+                std::io::Cursor::new(archive::prefix(file)?),
+            );
+        }
+        if magic == ZSTD_MAGIC {
             let decoder = zstd::Decoder::new(file)?;
             Self::header_metadata_from_reader(display, BufReader::new(decoder))
         } else {
@@ -128,7 +141,13 @@ impl JsonlRecording {
     ) -> Result<Option<Vec<Channel>>, TelemetryFormatError> {
         let path = path.as_ref();
         let mut file = File::open(path)?;
-        let header_line = if starts_with_zstd(&mut file)? {
+        let magic = file_magic(&mut file)?;
+        let header_line = if magic == archive::MAGIC {
+            json::next_record(
+                &mut std::io::Cursor::new(archive::prefix(file)?).lines(),
+                "header",
+            )?
+        } else if magic == ZSTD_MAGIC {
             let decoder = zstd::Decoder::new(file)?;
             json::next_record(&mut BufReader::new(decoder).lines(), "header")?
         } else {
@@ -142,6 +161,12 @@ impl JsonlRecording {
         path: impl Into<String>,
         bytes: &[u8],
     ) -> Result<Option<FileMetadata>, TelemetryFormatError> {
+        if bytes.starts_with(&archive::MAGIC) {
+            return Self::header_metadata_from_reader(
+                path.into(),
+                std::io::Cursor::new(archive::prefix(std::io::Cursor::new(bytes))?),
+            );
+        }
         if bytes.starts_with(&ZSTD_MAGIC) {
             let decoder = zstd::Decoder::new(bytes)?;
             Self::header_metadata_from_reader(path.into(), BufReader::new(decoder))
@@ -253,6 +278,9 @@ impl JsonlRecording {
 
     /// Parses an owned MTJ buffer, decompressing a zstd frame when present.
     pub fn from_bytes(path: impl Into<String>, bytes: &[u8]) -> Result<Self, TelemetryFormatError> {
+        if bytes.starts_with(&archive::MAGIC) {
+            return archive::open(std::io::Cursor::new(bytes), path.into(), None);
+        }
         if bytes.starts_with(&ZSTD_MAGIC) {
             let decoder = zstd::Decoder::new(bytes)?;
             Self::from_reader(path.into(), BufReader::new(decoder))
@@ -515,11 +543,11 @@ fn jsonl_suffix(path: &Path) -> Option<JsonlSuffix> {
         None
     }
 }
-fn starts_with_zstd(file: &mut File) -> Result<bool, TelemetryFormatError> {
+fn file_magic(file: &mut File) -> Result<[u8; 4], TelemetryFormatError> {
     let mut magic = [0u8; 4];
-    let read = file.read(&mut magic)?;
+    let _ = file.read(&mut magic)?;
     file.seek(SeekFrom::Start(0))?;
-    Ok(read == 4 && magic == ZSTD_MAGIC)
+    Ok(magic)
 }
 /// True when `timezone` is a real IANA zone, validated through core placement
 /// (which owns the `jiff` dependency) rather than this crate.

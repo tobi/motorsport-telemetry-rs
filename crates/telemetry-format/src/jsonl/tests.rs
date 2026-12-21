@@ -2008,3 +2008,59 @@ fn acquisition_rejects_corrupt_clocks_stamps_and_header_disagreements() {
         assert!(JsonlRecording::from_bytes("runs", bytes.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn archive_preserves_runs_explicit_clocks_names_and_header_only_reads() {
+    let mut src = tiny();
+    src.channels[0].name = "Gear / #".into();
+    src.channels[1].name = "Gear #".into();
+    src.values[0] = vec![5.; 4100];
+    src.values[0][0] = -0.0;
+    src.values[0][1] = f64::NAN;
+    src.channels[0].sample_count = 4100;
+    src.channels[0].chunks[0].sample_count = 4100;
+    src.channels[0].duration_ns = 41_000_000_000;
+    src.sample_times = vec![(0..4100).map(|i| (i / 2) * 20_000_000).collect()];
+    src.laps[0].kind = LapKind::OutIn;
+    src.laps[0].stint = 1;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("record.telemetry");
+    write_telemetry_archive(&src, &path, Some(b"car: Example\n")).unwrap();
+    assert_eq!(
+        archive_track_yml(&path).unwrap().unwrap(),
+        b"car: Example\n"
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    let all = JsonlRecording::from_bytes("v3", &bytes).unwrap();
+    assert_exact_acquisition(&src, &all);
+    assert_eq!(all.decode(0, 0, 0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(
+        JsonlRecording::header_metadata_from_bytes("v3", &bytes)
+            .unwrap()
+            .unwrap()
+            .channel_count,
+        2
+    );
+    assert_eq!(
+        open_archive_channels(&path, &[1]).unwrap().channels()[0].name,
+        "Gear #"
+    );
+    assert!(open_archive_channels(&path, &[2]).is_err());
+    assert!(open_archive_channels(&path, &[0, 0]).is_err());
+    // Damage only channel 0: directory, metadata and channel 1 must still open.
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut f = z.by_name("channels/000000-gear.jsonl").unwrap();
+    let pos = f.data_start() as usize;
+    let mut text = String::new();
+    f.read_to_string(&mut text).unwrap();
+    assert!(text.contains("\"repeat\":4094"));
+    drop(f);
+    drop(z);
+    let mut bad = bytes;
+    bad[pos] ^= 255;
+    std::fs::write(&path, bad).unwrap();
+    assert_eq!(crate::read_channels(&path).unwrap().len(), 2);
+    assert!(crate::read_metadata(&path).is_ok());
+    assert!(open_archive_channels(&path, &[1]).is_ok());
+    assert!(JsonlRecording::open(&path).is_err());
+}

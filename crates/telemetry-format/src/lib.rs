@@ -28,11 +28,12 @@ pub use native_content::{
 };
 
 pub use jsonl::{
-    is_jsonl_ext_path, is_jsonl_path, is_jsonl_zstd_path, period_ns_from_hz,
-    write_jsonl_extension_from_source, write_jsonl_extension_from_source_with,
+    archive_track_yml, is_jsonl_ext_path, is_jsonl_path, is_jsonl_zstd_path, open_archive_channels,
+    period_ns_from_hz, write_jsonl_extension_from_source, write_jsonl_extension_from_source_with,
     write_jsonl_from_source, write_jsonl_from_source_with, write_jsonl_timeline,
-    write_jsonl_timeline_with, write_jsonl_to, HeaderChrome, JsonlRecording, SidecarGroup,
-    SidecarHeader, Span, SpanPrimary, JSONL_EXT_VERSION, JSONL_VERSION, JSONL_ZSTD_LEVEL,
+    write_jsonl_timeline_with, write_jsonl_to, write_telemetry_archive, HeaderChrome,
+    JsonlRecording, SidecarGroup, SidecarHeader, Span, SpanPrimary, JSONL_EXT_VERSION,
+    JSONL_VERSION, JSONL_ZSTD_LEVEL,
 };
 pub use write::{stripped_view, write_telemetry, write_telemetry_stripped, TelemetryFormatError};
 

@@ -139,3 +139,5 @@ four million samples. The default is one five-minute leg with one worker on
 `vllm/current`. Set `NANOCLIMB` and `NANOCLIMB_NC` to override the
 executables, or `LEGS` and `LEG_SECONDS` to change the search budget. Review
 the printed temporary workspace; candidates never modify the source checkout.
+
+Opt-in: [seekable v3 archive, sparse channels and embedded TRACK.yml](docs/TELEMETRY_ARCHIVE.md).

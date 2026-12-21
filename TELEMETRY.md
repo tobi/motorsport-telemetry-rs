@@ -249,3 +249,5 @@ Lengths are Unicode code points. Omit the key instead of writing `""`.
 ```sh
 python3 crates/telemetry-format/scripts/validate-mtx.py --self-check
 ```
+
+For the separate opt-in ZIP/zstd archive envelope see [archive v3](docs/TELEMETRY_ARCHIVE.md).
