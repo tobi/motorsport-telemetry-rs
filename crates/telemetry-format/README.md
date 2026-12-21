@@ -1,7 +1,7 @@
 # telemetry-format
 
 Read and write MTJ recordings and MTX sidecars as time-aligned JSONL.
-`.telemetry` is an MTJ document compressed with zstd at level 11.
+`.telemetry` defaults to a seekable v3 archive with independently zstd-compressed JSONL members.
 
 - `JsonlRecording::open` / `from_bytes` detect compression by content.
 - `write_telemetry` writes compressed recordings; `write_telemetry_stripped`

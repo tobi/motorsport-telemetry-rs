@@ -12,7 +12,7 @@ track-facility lookup.
 | `.pds` | Pi/Cosworth PDS |
 | `.ld` | `MoTeC` LD |
 | `.vbo` | Racelogic VBOX |
-| `.telemetry` | Zstd-compressed MTJ JSONL |
+| `.telemetry` | Seekable v3 ZIP/zstd archive; legacy MTJ remains readable |
 | `.telemetry.jsonl` / `.jsonl` / `.mtj` | Time-aligned MTJ interchange ([JSONL.md](../telemetry-format/JSONL.md)) |
 | `.telemetry.jsonl.zstd` / `.zst` | Same document, one zstd frame |
 

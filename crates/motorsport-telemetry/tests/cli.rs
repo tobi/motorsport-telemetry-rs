@@ -395,7 +395,7 @@ fn recognizes_decimal_degree_vbox_exports() {
 }
 
 #[test]
-fn convert_defaults_to_zstd_mtj_and_verify_accepts_all_encodings() {
+fn convert_defaults_to_archive_and_verify_accepts_all_encodings() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("synthetic_cosworth.pds");
     let recording = dir.path().join("run.telemetry");
@@ -421,12 +421,12 @@ fn convert_defaults_to_zstd_mtj_and_verify_accepts_all_encodings() {
         .unwrap();
     assert!(verified.status.success(), "{verified:?}");
     let stdout = String::from_utf8(verified.stdout).unwrap();
-    // `.telemetry` is a zstd MTJ frame now; verify tells that from content.
-    assert_eq!(stdout.matches("mtj:2").count(), 3, "{stdout}");
-    assert_eq!(stdout.matches("mtj:2  zstd").count(), 2, "{stdout}");
+    // The default is an archive; explicit JSONL suffixes retain their encoding.
+    assert_eq!(stdout.matches("mtj:2").count(), 2, "{stdout}");
+    assert_eq!(stdout.matches("mtj:2  zstd").count(), 1, "{stdout}");
     assert!(!stdout.contains("FAIL"), "{stdout}");
     let head = std::fs::read(&recording).unwrap();
-    assert_eq!(&head[..4], &[0x28, 0xB5, 0x2F, 0xFD], "zstd magic");
+    assert_eq!(&head[..4], b"PK\x03\x04", "ZIP magic");
 
     let native = cli()
         .args([
@@ -516,7 +516,7 @@ fn convert_without_output_writes_next_to_the_input() {
     let verified = cli().args(["verify", dest]).output().unwrap();
     assert!(verified.status.success(), "{verified:?}");
     let report = String::from_utf8(verified.stdout).unwrap();
-    assert!(report.contains("mtj:2  zstd"), "{report}");
+    assert!(report.contains("mtj:3  zstd"), "{report}");
     assert!(report.contains("ok"), "{report}");
 }
 
@@ -821,4 +821,62 @@ fn verify_help_describes_decode_fault_exit_behavior() {
     let inspect =
         String::from_utf8(cli().args(["inspect", "--help"]).output().unwrap().stdout).unwrap();
     assert!(inspect.contains("diagnostics"), "{inspect}");
+}
+
+#[test]
+fn batch_is_recursive_filtered_atomic_and_idempotent() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("race");
+    std::fs::create_dir(&dir).unwrap();
+    let legacy = dir.join("old.telemetry");
+    let input = fixture("synthetic_cosworth.pds");
+    let source = motorsport_telemetry::open(&input).unwrap();
+    telemetry_format::write_jsonl_from_source(&source, &legacy).unwrap();
+    let original = std::fs::read(&legacy).unwrap();
+    std::fs::copy(fixture("synthetic_vbo.vbo"), dir.join("drive.vbo")).unwrap();
+    std::fs::write(dir.join("ignored.telemetry"), b"unreadable").unwrap();
+    let run = |extra: &[&str]| {
+        cli()
+            .arg("batch")
+            .arg(root.path())
+            .args([
+                "--include-foreign",
+                "--glob",
+                "**/{old.telemetry,*.vbo}",
+                "--compression-level",
+                "3",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["--dry-run"]).status.success());
+    assert_eq!(std::fs::read(&legacy).unwrap(), original);
+    assert!(!dir.join("drive.vbo.telemetry").exists());
+    let out = run(&[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read(dir.join("old.telemetry.bak")).unwrap(),
+        original
+    );
+    assert!(std::fs::read(&legacy).unwrap().starts_with(b"PK\x03\x04"));
+    assert!(dir.join("drive.vbo.telemetry").exists());
+    let out = run(&[]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("already v3"));
+    assert!(!run(&["--compression-level", "0"]).status.success());
+    assert!(!cli()
+        .arg("batch")
+        .arg(&dir)
+        .args(["--glob", "ignored.telemetry"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(
+        std::fs::read(dir.join("ignored.telemetry")).unwrap(),
+        b"unreadable"
+    );
 }

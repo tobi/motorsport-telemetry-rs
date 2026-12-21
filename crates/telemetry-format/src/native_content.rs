@@ -94,6 +94,10 @@ pub fn native_recording_content_fingerprint(
             "input exceeds 128 MiB".into(),
         ));
     }
+    let mut file = BufReader::new(file);
+    if file.fill_buf()?.starts_with(b"PK\x03\x04") {
+        return archive_fingerprint(file, decoded_byte_limit.min(MAX_DECODED_BYTES));
+    }
     let mut input = BufReader::new(file.take(MAX_FILE_BYTES + 1));
     if input.fill_buf()?.starts_with(&ZSTD_MAGIC) {
         let mut decoder = zstd::Decoder::with_buffer(input)?;
@@ -102,6 +106,79 @@ pub fn native_recording_content_fingerprint(
     } else {
         fingerprint_reader(input, decoded_byte_limit)
     }
+}
+
+// Frame member names and content digests separately: member boundaries, unknown
+// members, embedded YAML and every header operation except the root srcp matter.
+fn archive_fingerprint(
+    r: impl Read + std::io::Seek,
+    limit: u64,
+) -> Result<NativeContentFingerprint, NativeContentFingerprintError> {
+    use NativeContentFingerprintError::{Invalid, LimitExceeded};
+    let mut zip = zip::ZipArchive::new(r).map_err(|e| Invalid(e.to_string()))?;
+    let mut names = zip.file_names().map(str::to_owned).collect::<Vec<_>>();
+    if !names.iter().any(|n| n == "header.jsonl") {
+        return Err(Invalid("missing v3 header".into()));
+    }
+    names.sort_unstable();
+    let mut bytes = 0;
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"mtj-archive-excluding-root-srcp-v3\0");
+    for name in names {
+        let mut f = zip.by_name(&name).map_err(|e| Invalid(e.to_string()))?;
+        let remaining = limit - bytes;
+        if f.size() > remaining {
+            return Err(LimitExceeded("decoded member budget exceeded".into()));
+        }
+        let mut member = blake3::Hasher::new();
+        if name == "header.jsonl" {
+            let mut head = Vec::new();
+            f.take(remaining.min(MAX_HEADER_BYTES) + 1)
+                .read_to_end(&mut head)?;
+            if head.len() as u64 > remaining.min(MAX_HEADER_BYTES) {
+                return Err(LimitExceeded("header budget exceeded".into()));
+            }
+            bytes += head.len() as u64;
+            let mut lines = head.split_inclusive(|&b| b == b'\n');
+            if lines.next() != Some(b"{\"archive\":3}\n".as_slice()) {
+                return Err(Invalid("unsupported archive header".into()));
+            }
+            let mut provenance = false;
+            for line in lines {
+                let (op, key, v): (&str, String, &RawValue) =
+                    serde_json::from_slice(line).map_err(|e| Invalid(e.to_string()))?;
+                if key == "srcp" {
+                    if op != "set" || provenance || serde_json::from_str::<String>(v.get()).is_err()
+                    {
+                        return Err(Invalid("invalid archive provenance".into()));
+                    }
+                    provenance = true;
+                } else {
+                    member.update(line);
+                }
+            }
+        } else {
+            let mut buf = vec![0; 65536];
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                bytes += n as u64;
+                if bytes > limit {
+                    return Err(LimitExceeded("decoded byte budget exceeded".into()));
+                }
+                member.update(&buf[..n]);
+            }
+        }
+        hash.update(&(name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update(member.finalize().as_bytes());
+    }
+    Ok(NativeContentFingerprint {
+        fingerprint: *hash.finalize().as_bytes(),
+        decoded_bytes: bytes,
+    })
 }
 
 fn fingerprint_reader(

@@ -1,10 +1,21 @@
 # Seekable .telemetry archive (v3)
-Opt in with `motorsport-telemetry convert --archive in.ld out.telemetry`
-or use an output ending in `.archive.telemetry`. Optionally add
-`--track-yml FILE`. No migration on open: plain MTJ, single-frame zstd MTJ
-and MTX remain supported and plain `convert` retains its existing default.
+Since 1.5.0, `motorsport-telemetry convert in.ld out.telemetry` writes v3.
+Optionally add `--track-yml FILE` and `--compression-level N` (1–22, default 11).
+Existing MTJ and MTX files remain readable without migration. Explicit
+`.telemetry.jsonl[.zstd]` output writes MTJ 2 for older consumers.
 
-ZIP64, compression method 93 (zstd level 11 in this writer). Each member is
+For a collection, preview the recursive migration first:
+
+    motorsport-telemetry batch ./races --glob '**/*.{telemetry,ld,vbo}' --include-foreign --compression-level 11 --dry-run
+
+Remove `--dry-run` to apply. Existing v3 files are skipped even at a different
+requested level. Each legacy recording gets a sibling `.bak` hard link before
+atomic replacement; this requires a filesystem supporting hard links. A file
+that cannot be decoded or backed up is left intact. Vendor inputs are never
+modified and existing import destinations are skipped. Migration adds no
+processing passes. The command exits nonzero if any file fails.
+
+ZIP64, compression method 93. Each member is
 independently readable; no extraction to disk is required. The writer finalizes
 the ZIP directory on close. The current selective reader requires a completed,
 seekable archive, not a live network stream. ZIP tools need zstd support.
@@ -37,8 +48,7 @@ or `open_archive_channels(path, &[106], &options)`. Results follow request
 order. Sample memory scales with selected channels; eager decoding is bounded
 to 256 Mi samples per request. Ordinary open loads all channels. Full and
 selective reads include spans. This is a seekability format, not a promise
-that every archive is smaller. The legacy exact-envelope native-content
-fingerprint API is for MTJ text/zstd only, not ZIP archives.
+that every archive is smaller. Native-content fingerprints compare v3 members independently of compression; v2 and v3 fingerprints are not interchangeable.
 
 ## Large-file check on dev
 

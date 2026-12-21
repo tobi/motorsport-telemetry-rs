@@ -3,8 +3,8 @@
 Interchange format for a time-aligned motorsport recording.
 
 This document is the standard. A file is an MTJ document if and only if it
-satisfies every MUST below. `.telemetry` stores this document in one zstd
-frame; plain JSONL is the same line-oriented, inspectable format.
+satisfies every MUST below. Legacy `.telemetry` stores this document in one zstd
+frame (new recordings default to the v3 archive); plain JSONL is the same line-oriented, inspectable format.
 
 | | |
 |---|---|
@@ -492,7 +492,7 @@ and MTX sidecars.
 
 ## 8. Compression
 
-The default name is `.telemetry` (one zstd frame wrapping the UTF-8 document).
+Use `.telemetry.jsonl.zstd` for one zstd frame wrapping the UTF-8 document.
 Explicit names are `.telemetry.jsonl` (plain) and `.telemetry.jsonl.zstd` (zstd).
 `.zst` is an accepted alias for `.zstd`.
 

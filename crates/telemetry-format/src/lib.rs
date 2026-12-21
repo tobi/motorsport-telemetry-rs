@@ -1,6 +1,6 @@
 //! Read and write time-aligned telemetry as JSONL, with optional zstd compression.
 //!
-//! `.telemetry` is an MTJ document compressed at zstd level 11.
+//! `.telemetry` defaults to a v3 ZIP archive with independently zstd-compressed members.
 //! [`JsonlRecording`] detects compression by content, independent of the file name.
 //! The document contract is specified in `JSONL.md`.
 
@@ -31,9 +31,9 @@ pub use jsonl::{
     archive_track_yml, is_jsonl_ext_path, is_jsonl_path, is_jsonl_zstd_path, open_archive_channels,
     period_ns_from_hz, write_jsonl_extension_from_source, write_jsonl_extension_from_source_with,
     write_jsonl_from_source, write_jsonl_from_source_with, write_jsonl_timeline,
-    write_jsonl_timeline_with, write_jsonl_to, write_telemetry_archive, HeaderChrome,
-    JsonlRecording, SidecarGroup, SidecarHeader, Span, SpanPrimary, JSONL_EXT_VERSION,
-    JSONL_VERSION, JSONL_ZSTD_LEVEL,
+    write_jsonl_timeline_with, write_jsonl_to, write_telemetry_archive,
+    write_telemetry_archive_with_level, HeaderChrome, JsonlRecording, SidecarGroup, SidecarHeader,
+    Span, SpanPrimary, JSONL_EXT_VERSION, JSONL_VERSION, JSONL_ZSTD_LEVEL,
 };
 pub use write::{stripped_view, write_telemetry, write_telemetry_stripped, TelemetryFormatError};
 

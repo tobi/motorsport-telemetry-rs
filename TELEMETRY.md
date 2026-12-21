@@ -5,9 +5,8 @@ channel model. The writer-strict JSON Schema is
 [`telemetry.schema.json`](telemetry.schema.json). The normative JSONL MUST
 rules are [`crates/telemetry-format/JSONL.md`](crates/telemetry-format/JSONL.md).
 
-A recording is an MTJ JSONL document. `.telemetry` and
-`.telemetry.jsonl.zstd` contain the same document in one zstd frame; the
-short name is the default destination. Readers detect compression by
+The default `.telemetry` writer produces a [seekable v3 archive](docs/TELEMETRY_ARCHIVE.md).
+Explicit `.telemetry.jsonl.zstd` output remains MTJ text in one zstd frame. Readers detect compression by
 content. MTX sidecars are separate JSONL documents joined with
 `JsonlRecording::attach`.
 
@@ -26,7 +25,7 @@ they never parse channel values in current recordings.
 
 | Kind | Preferred name | First line |
 |---|---|---|
-| Recording (default) | `Name.telemetry` | zstd frame `28 B5 2F FD` wrapping `{"mtj":2,...}` |
+| Recording (default) | `Name.telemetry` | ZIP/zstd archive with header.jsonl and per-channel members |
 | Recording | `Name.telemetry.jsonl` or `.zstd` | `{"mtj":2,...}` |
 | Sidecar | `Name.telemetry.ext.jsonl` or `.zstd` | `{"mtx":1,...}` |
 
@@ -36,7 +35,7 @@ compact JSON (no space after `:` or `,`). A zstd frame (`28 B5 2F FD`)
 MAY wrap the UTF-8 document. This crate writes zstd level 11 by default.
 
 ```sh
-cargo run -p motorsport-telemetry -- convert run.pds                       # run.pds.telemetry (zstd MTJ)
+cargo run -p motorsport-telemetry -- convert run.pds                       # run.pds.telemetry (v3 archive)
 cargo run -p motorsport-telemetry -- convert run.pds run.telemetry.jsonl
 cargo run -p motorsport-telemetry -- verify run.telemetry run.telemetry.jsonl
 python3 crates/telemetry-format/scripts/validate-mtx.py stints.telemetry.ext.jsonl
@@ -250,4 +249,4 @@ Lengths are Unicode code points. Omit the key instead of writing `""`.
 python3 crates/telemetry-format/scripts/validate-mtx.py --self-check
 ```
 
-For the separate opt-in ZIP/zstd archive envelope see [archive v3](docs/TELEMETRY_ARCHIVE.md).
+For the default ZIP/zstd archive envelope see [archive v3](docs/TELEMETRY_ARCHIVE.md).

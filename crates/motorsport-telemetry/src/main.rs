@@ -28,6 +28,7 @@ use telemetry_format::{
 };
 use telemetry_passes::{apply_registry, PassOutcome};
 
+mod batch;
 const USAGE: &str = "\
 Usage: motorsport-telemetry <command> [options]
 
@@ -35,9 +36,10 @@ Inspect recordings, convert them to .telemetry or JSONL, and verify
 the on-disk formats this crate writes.
 
 Commands:
+  batch      Upgrade a directory of recordings; optionally import vendor files
   inspect    Print laps, track, video, identity, and diagnostics
              for a file or every matching recording under a folder
-  convert    Write .telemetry (zstd MTJ, default) or JSONL by suffix
+  convert    Write .telemetry (v3 archive, default) or JSONL by suffix
   merge      Signal-align and merge a secondary recording (GPS/video/UTC)
              into a primary recording
   verify     Check .telemetry / .telemetry.jsonl /
@@ -103,7 +105,7 @@ Examples:
 const CONVERT_HELP: &str = "\
 Usage: motorsport-telemetry convert [options] <input> [output]
 
-Convert a recording to .telemetry (a zstd-compressed MTJ JSONL document),
+Convert a recording to .telemetry (a seekable v3 ZIP/zstd archive),
 or to plain JSONL / an MTX sidecar when the output name says so. By default
 the standard processing-pass registry runs and appends its derived
 channels; every pass is lossless, and --strip-passes recovers the raw
@@ -116,10 +118,11 @@ Arguments:
                        next to the input file
 
 Options:
-  --archive            Write a v3 archive instead of a single zstd frame
+  --archive            Explicitly request the default v3 archive
+  --compression-level N  Archive zstd level 1–22 (default 11)
   --track-yml FILE     Include an optional TRACK.yml in archive output
 
-  Output *.archive.telemetry selects the seekable v3 ZIP/zstd archive.
+  Explicit .telemetry.jsonl[.zstd] output still writes MTJ text.
 
   --no-passes          Convert the source as-is; run no passes
   --strip-passes       Drop previously applied pass outputs
@@ -129,7 +132,7 @@ Options:
 By default, only TRACK.yml beside the input recording is loaded.
 
 Output suffix:
-  .telemetry                    MTJ, one zstd frame (the default)
+  .telemetry                    v3 ZIP archive of zstd-compressed JSONL members
   .telemetry.jsonl              MTJ, uncompressed UTF-8
   .telemetry.jsonl.zstd         MTJ, one zstd frame (level 11)
   .telemetry.ext.jsonl[.zstd]   MTX sidecar
@@ -273,11 +276,18 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Ok(Command::Batch(opts)) => {
+            if let Err(e) = batch::run(&opts) {
+                eprintln!("batch: {e}");
+                std::process::exit(1);
+            }
+        }
         Ok(Command::Convert {
             input,
             output,
             track_yml,
             archive,
+            level,
             passes,
             root_path,
             ignore_track_yml,
@@ -286,6 +296,7 @@ fn main() {
             output.as_deref(),
             track_yml.as_deref(),
             archive,
+            level,
             passes,
             &OpenOptions {
                 root_path,
@@ -425,6 +436,7 @@ fn help_text(topic: HelpTopic) -> &'static str {
         HelpTopic::Root => USAGE,
         HelpTopic::Inspect => INSPECT_HELP,
         HelpTopic::Convert => CONVERT_HELP,
+        HelpTopic::Batch => batch::HELP,
         HelpTopic::Merge => MERGE_HELP,
         HelpTopic::Verify => VERIFY_HELP,
     }
@@ -432,6 +444,7 @@ fn help_text(topic: HelpTopic) -> &'static str {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpTopic {
+    Batch,
     Root,
     Inspect,
     Convert,
@@ -441,6 +454,7 @@ enum HelpTopic {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
+    Batch(batch::Options),
     Help {
         topic: HelpTopic,
     },
@@ -457,6 +471,7 @@ enum Command {
         output: Option<PathBuf>,
         track_yml: Option<PathBuf>,
         archive: bool,
+        level: Option<i32>,
         passes: PassMode,
         root_path: Option<PathBuf>,
         ignore_track_yml: bool,
@@ -507,6 +522,7 @@ fn arguments(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         "help" => parse_help_topic(args),
         "inspect" => parse_inspect(args),
         "convert" => parse_convert(args),
+        "batch" => batch::parse(args),
         "merge" => parse_merge(args),
         "verify" => parse_verify(args),
         other if other.starts_with('-') => Err(format!("unknown option {other}")),
@@ -528,6 +544,7 @@ fn parse_help_topic(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         topic = match name.as_ref() {
             "inspect" => HelpTopic::Inspect,
             "convert" => HelpTopic::Convert,
+            "batch" => HelpTopic::Batch,
             "merge" => HelpTopic::Merge,
             "verify" => HelpTopic::Verify,
             other => return Err(format!("no help topic {other}")),
@@ -588,6 +605,7 @@ fn parse_inspect(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
 }
 
 fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut level = None;
     let mut archive = false;
     let mut track_yml = None;
     let mut positional = Vec::new();
@@ -599,6 +617,10 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
             return Ok(Command::Help {
                 topic: HelpTopic::Convert,
             });
+        }
+        if argument == "--compression-level" {
+            level = Some(batch::level(args.next())?);
+            continue;
         }
         if argument == "--archive" {
             archive = true;
@@ -633,6 +655,7 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
             passes,
             track_yml,
             archive,
+            level,
             root_path: options.root_path,
             ignore_track_yml: options.ignore_track_yml,
         }),
@@ -642,6 +665,7 @@ fn parse_convert(args: impl IntoIterator<Item = OsString>) -> Result<Command, St
             passes,
             track_yml,
             archive,
+            level,
             root_path: options.root_path,
             ignore_track_yml: options.ignore_track_yml,
         }),
@@ -1045,12 +1069,12 @@ fn convert(
     output: Option<&Path>,
     track_yml: Option<&Path>,
     archive: bool,
+    level: Option<i32>,
     passes: PassMode,
     options: &OpenOptions,
 ) -> Result<PathBuf, TelemetryError> {
     let dest = output.map_or_else(|| default_telemetry_dest(input), Path::to_path_buf);
-    let archive =
-        archive || track_yml.is_some() || dest.to_string_lossy().ends_with(".archive.telemetry");
+    let archive = archive || track_yml.is_some() || level.is_some() || is_telemetry_ext(&dest);
     if archive && !is_telemetry_ext(&dest) {
         return Err(TelemetryError::Unsupported(
             "archive output must end in .telemetry".into(),
@@ -1067,7 +1091,14 @@ fn convert(
         None
     };
     let write = |src: &dyn TelemetrySource, output: &Path| {
-        write_converted_as(src, output, &dest, archive, track.as_deref())
+        write_converted_as(
+            src,
+            output,
+            &dest,
+            archive,
+            track.as_deref(),
+            level.unwrap_or(11),
+        )
     };
     let file = open_with_options(input, options)?;
     match passes {
@@ -1303,7 +1334,7 @@ fn default_merged_dest(src: &Path) -> PathBuf {
 }
 
 fn write_converted(source: &dyn TelemetrySource, dest: &Path) -> Result<(), TelemetryError> {
-    write_converted_as(source, dest, dest, false, None)
+    write_converted_as(source, dest, dest, false, None, 11)
 }
 
 fn write_converted_as(
@@ -1312,6 +1343,7 @@ fn write_converted_as(
     format_path: &Path,
     archive: bool,
     track: Option<&[u8]>,
+    level: i32,
 ) -> Result<(), TelemetryError> {
     if is_jsonl_path(format_path) {
         let compress = is_jsonl_zstd_path(format_path);
@@ -1325,7 +1357,7 @@ fn write_converted_as(
             .to_string_lossy()
             .ends_with(".archive.telemetry")
     {
-        telemetry_format::write_telemetry_archive(source, dest, track)?;
+        telemetry_format::write_telemetry_archive_with_level(source, dest, track, level)?;
     } else {
         write_telemetry(source, dest)?;
     }
@@ -2235,6 +2267,7 @@ mod tests {
                 output: None,
                 track_yml: None,
                 archive: false,
+                level: None,
                 passes: PassMode::Apply,
                 root_path: None,
                 ignore_track_yml: false,
@@ -2247,6 +2280,7 @@ mod tests {
                 output: None,
                 track_yml: None,
                 archive: false,
+                level: None,
                 passes: PassMode::Skip,
                 root_path: None,
                 ignore_track_yml: false,
@@ -2263,6 +2297,7 @@ mod tests {
                 output: None,
                 track_yml: None,
                 archive: false,
+                level: None,
                 passes: PassMode::Strip,
                 root_path: None,
                 ignore_track_yml: false,
@@ -2319,6 +2354,7 @@ mod tests {
                         output: None,
                         track_yml: None,
                         archive: false,
+                        level: None,
                         passes: PassMode::Apply,
                         root_path: Some(PathBuf::from("logs")),
                         ignore_track_yml: true,

@@ -11,6 +11,7 @@ readme = "README.md"
 categories = ["parser-implementations", "science"]
 
 [dependencies]
+tempfile.workspace = true
 blake3.workspace = true
 motorsport-telemetry-core.workspace = true
 motorsport-track-atlas.workspace = true
@@ -28,6 +29,3 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

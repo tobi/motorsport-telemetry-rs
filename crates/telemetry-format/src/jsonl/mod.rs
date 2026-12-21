@@ -14,7 +14,10 @@ use std::path::Path;
 
 mod acquisition;
 mod archive;
-pub use archive::{archive_track_yml, open_archive_channels, write_telemetry_archive};
+pub use archive::{
+    archive_track_yml, open_archive_channels, write_telemetry_archive,
+    write_telemetry_archive_with_level,
+};
 mod align;
 mod json;
 mod read;

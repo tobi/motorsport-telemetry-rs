@@ -13,7 +13,7 @@ and convert to compressed JSONL.
 | Racelogic VBOX | `.vbo` | [`racelogic-telemetry`](crates/racelogic-telemetry) |
 | Telemetry JSONL (read and write) | `.telemetry`, `.telemetry.jsonl`, `.telemetry.jsonl.zstd` | [`telemetry-format`](crates/telemetry-format) |
 
-`.telemetry` is an MTJ JSONL document in one zstd frame. Plain JSONL and MTX
+`.telemetry` defaults to a seekable v3 ZIP archive of zstd-compressed JSONL members. Legacy single-frame recordings still open. Plain JSONL and MTX
 sidecars are also supported; readers detect compression from the contents.
 MTJ 2 conversion preserves original acquisition chunks, explicit integer-nanosecond
 timestamps, missing samples, scalar metadata and exact lap bounds; it never
@@ -140,4 +140,4 @@ four million samples. The default is one five-minute leg with one worker on
 executables, or `LEGS` and `LEG_SECONDS` to change the search budget. Review
 the printed temporary workspace; candidates never modify the source checkout.
 
-Opt-in: [seekable v3 archive, sparse channels and embedded TRACK.yml](docs/TELEMETRY_ARCHIVE.md).
+New in 1.5: [seekable v3 archive, sparse channels and embedded TRACK.yml](docs/TELEMETRY_ARCHIVE.md).

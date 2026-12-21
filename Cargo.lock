@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "aim-telemetry"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "blake3",
  "motorsport-telemetry-core",
@@ -151,7 +151,7 @@ checksum = "7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6"
 
 [[package]]
 name = "cosworth-telemetry"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "motorsport-telemetry-core",
  "tempfile",
@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "motec-telemetry"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "cosworth-telemetry",
  "motorsport-telemetry-core",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "motorsport-telemetry"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "aim-telemetry",
  "blake3",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "motorsport-telemetry-core"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "jiff",
  "memmap2",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "motorsport-track-atlas"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -677,7 +677,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "racelogic-telemetry"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "motorsport-telemetry-core",
  "tempfile",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-format"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "blake3",
  "boon",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-passes"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "motorsport-telemetry-core",
  "telemetry-format",

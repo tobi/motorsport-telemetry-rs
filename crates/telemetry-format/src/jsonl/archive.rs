@@ -66,6 +66,18 @@ pub fn write_telemetry_archive(
     path: impl AsRef<Path>,
     track: Option<&[u8]>,
 ) -> Result<()> {
+    write_telemetry_archive_with_level(source, path, track, super::JSONL_ZSTD_LEVEL)
+}
+/// Write a v3 archive at a specified zstd compression level (1 through 22).
+pub fn write_telemetry_archive_with_level(
+    source: &dyn TelemetrySource,
+    path: impl AsRef<Path>,
+    track: Option<&[u8]>,
+    level: i32,
+) -> Result<()> {
+    if !(1..=22).contains(&level) {
+        return Err(invalid("compression level must be 1..=22"));
+    }
     if track.is_some_and(|v| v.len() as u64 > TRACK_MAX) {
         return Err(invalid("TRACK.yml exceeds 1 MiB"));
     }
@@ -77,7 +89,7 @@ pub fn write_telemetry_archive(
     let mut zip = ZipWriter::new(BufWriter::new(File::create(path)?));
     let opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Zstd)
-        .compression_level(Some(11))
+        .compression_level(Some(i64::from(level)))
         .large_file(true);
     zip.start_file("header.jsonl", opts).map_err(err)?;
     {

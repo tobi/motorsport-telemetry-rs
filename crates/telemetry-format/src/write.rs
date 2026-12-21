@@ -16,12 +16,12 @@ pub enum TelemetryFormatError {
     Io(#[from] std::io::Error),
 }
 
-/// Writes a `.telemetry` recording as zstd-compressed MTJ JSONL.
+/// Writes a `.telemetry` recording as a seekable v3 archive.
 pub fn write_telemetry(
     source: &dyn TelemetrySource,
     dest: impl AsRef<Path>,
 ) -> Result<(), TelemetryFormatError> {
-    crate::write_jsonl_from_source(source, dest)
+    crate::write_telemetry_archive(source, dest, None)
 }
 
 /// Writes a compressed recording with applied-pass outputs removed.
