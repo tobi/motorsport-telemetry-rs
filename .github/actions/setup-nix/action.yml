@@ -1,0 +1,17 @@
+name: Set up Nix
+description: Install Nix and use the tobi-cache Cachix cache, pushing to it when a token is given.
+
+inputs:
+  cachix-auth-token:
+    description: Cachix token; without one (forks) the cache is read-only.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+    - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+      with:
+        name: tobi-cache
+        authToken: ${{ inputs.cachix-auth-token }}

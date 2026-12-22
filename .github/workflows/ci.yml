@@ -15,34 +15,103 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  nix:
-    name: Nix (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # `lint`, `test` and `build` are `nix flake check` split into jobs that share
+  # no work (see the `ci-*` recipes in the justfile).
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-      - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+      - uses: ./.github/actions/setup-nix
         with:
-          name: tobi-cache
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: CI
-        run: nix develop --accept-flake-config -c just ci
-      - name: Cross-compile aarch64 Linux
-        if: runner.os == 'Linux'
-        run: nix develop --accept-flake-config -c just cross-arm64
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - run: nix develop --accept-flake-config .#ci -c just ci-lint
+      # Core depends on the atlas, which need not be published yet. Modern
+      # Cargo stages selected workspace packages together for verification.
+      - run: nix develop --accept-flake-config -c just package-check
 
-  # Plain Cargo on each OS, including Windows, where there is no Nix.
   test:
-    name: Cargo (${{ matrix.os }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-nix
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - run: nix develop --accept-flake-config .#ci -c just ci-test
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-nix
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - run: nix develop --accept-flake-config .#ci -c just ci-build
+
+  cross:
+    name: Cross (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - target: aarch64 Linux
+            recipe: cross-arm64
+          # Statically linked, so it runs on any x86_64 Linux: the CLI artifact.
+          - target: x86_64 Linux static
+            recipe: cross-musl
+            artifact: motorsport-telemetry-Linux-X64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-nix
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - run: nix develop --accept-flake-config .#ci -c just ${{ matrix.recipe }}
+      - name: Smoke test CLI
+        if: matrix.artifact
+        run: result/bin/motorsport-telemetry --version
+      - name: Upload CLI
+        if: matrix.artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: result/bin/motorsport-telemetry
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-nix
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - run: nix develop --accept-flake-config .#ci -c just nix-check build
+      - name: Smoke test CLI
+        run: |
+          bin=result/bin/motorsport-telemetry
+          "$bin" --version
+          # The artifact must not depend on libraries only Nix machines have.
+          otool -L "$bin"
+          ! otool -L "$bin" | grep /nix/store
+      - name: Upload CLI
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: motorsport-telemetry-macOS-ARM64
+          path: result/bin/motorsport-telemetry
+          if-no-files-found: error
+
+  # Windows cannot run Nix, so its two jobs use Cargo with the toolchain from
+  # rust-toolchain.toml.
+  windows-test:
+    name: Windows tests
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install the toolchain from rust-toolchain.toml
@@ -53,15 +122,31 @@ jobs:
           tool: just
       - run: just check-rust test
 
-  package:
-    runs-on: ubuntu-latest
+  windows-cli:
+    name: Windows CLI
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # The artifact keeps cross-crate LTO, which Cargo.toml's release profile
+      # leaves off so that Nix can cache each crate separately.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          tool: just
-      # Core depends on the atlas, which need not be published yet. Modern
-      # Cargo stages selected workspace packages together for verification.
-      - run: just package-check
+          key: cli
+      - name: Build release CLI
+        run: cargo build --release --locked -p motorsport-telemetry --bin motorsport-telemetry
+      - name: Smoke test CLI
+        run: target/release/motorsport-telemetry.exe --version
+        shell: bash
+      - name: Upload CLI
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: motorsport-telemetry-Windows-X64
+          path: target/release/motorsport-telemetry.exe
+          if-no-files-found: error
