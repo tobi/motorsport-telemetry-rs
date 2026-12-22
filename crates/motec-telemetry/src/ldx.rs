@@ -518,6 +518,25 @@ mod tests {
         assert_eq!(source.fastest_lap, Some(source.laps[0].clone()));
     }
 
+    /// i2 declares a Windows-1252 locale without an XML encoding, so attribute
+    /// values hold bytes that are not UTF-8. They must not fail the parse.
+    #[test]
+    fn keeps_lap_data_beside_non_utf8_details() {
+        let xml = b"<?xml version=\"1.0\"?>\r\n<LDXFile><Details>\r\n\
+<String Id=\"Driver\" Value=\"Ren\xe9 &amp; co\"/>\r\n\
+<String Id=\"Total Laps\" Value=\"3\"/>\r\n\
+</Details></LDXFile>";
+        let parsed = parse_motec_ldx_bytes("latin1.ldx", xml).unwrap();
+        assert_eq!(parsed.total_laps, Some(3));
+        assert_eq!(parsed.diagnostics, []);
+    }
+
+    #[test]
+    fn rejects_duplicate_attributes() {
+        let xml = br#"<LDXFile><String Id="Total Laps" Id="Fastest Lap" Value="1"/></LDXFile>"#;
+        assert!(parse_motec_ldx_bytes("duplicate.ldx", xml).is_err());
+    }
+
     #[test]
     fn rejects_malformed_xml() {
         assert!(parse_motec_ldx_bytes("broken.ldx", b"<LDXFile><Marker").is_err());
