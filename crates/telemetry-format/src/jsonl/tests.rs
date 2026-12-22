@@ -2050,7 +2050,7 @@ fn archive_preserves_runs_explicit_clocks_names_and_header_only_reads() {
     // Damage only channel 0: directory, metadata and channel 1 must still open.
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
     let mut f = z.by_name("channels/000000-gear.jsonl").unwrap();
-    let pos = f.data_start() as usize;
+    let pos = f.data_start().unwrap() as usize;
     let mut text = String::new();
     f.read_to_string(&mut text).unwrap();
     assert!(text.contains("\"repeat\":4094"));

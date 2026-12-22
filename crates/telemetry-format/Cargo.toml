@@ -17,7 +17,7 @@ serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 thiserror.workspace = true
 zmij.workspace = true
 zstd.workspace = true
-zip = { version = "7.2", default-features = false, features = ["zstd"] }
+zip = { version = "9.7", default-features = false, features = ["zstd"] }
 
 [dev-dependencies]
 boon.workspace = true

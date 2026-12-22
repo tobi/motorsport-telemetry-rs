@@ -116,7 +116,11 @@ fn archive_fingerprint(
 ) -> Result<NativeContentFingerprint, NativeContentFingerprintError> {
     use NativeContentFingerprintError::{Invalid, LimitExceeded};
     let mut zip = zip::ZipArchive::new(r).map_err(|e| Invalid(e.to_string()))?;
-    let mut names = zip.file_names().map(str::to_owned).collect::<Vec<_>>();
+    let mut names = zip
+        .file_names()
+        .map(|name| name.map(std::borrow::Cow::into_owned))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Invalid(e.to_string()))?;
     if !names.iter().any(|n| n == "header.jsonl") {
         return Err(Invalid("missing v3 header".into()));
     }
