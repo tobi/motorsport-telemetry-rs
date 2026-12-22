@@ -72,6 +72,21 @@ lock:
 nix-check:
     nix flake check --keep-going
 
+# CI runs `nix-check` in three parallel Linux jobs: these, which share no work.
+
+# Evaluate every system, then fmt, Clippy, Spock, doc, deny and baseline.lock.
+ci-lint:
+    nix flake check --all-systems --no-build
+    nix build --keep-going --no-link -L .#ci.lint
+
+# Workspace tests and doctests, debug and release.
+ci-test:
+    nix build --keep-going --no-link -L .#ci.test
+
+# The per-crate package builds.
+ci-build:
+    nix build --keep-going --no-link -L .#ci.build
+
 # Check that the first two crates to publish package and verify.
 package-check:
     cargo package -p motorsport-track-atlas -p motorsport-telemetry-core --allow-dirty

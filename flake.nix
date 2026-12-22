@@ -32,6 +32,12 @@
           "aarch64-linux-musl"
           "x86_64-windows"
         ];
+        pkgsFor =
+          system:
+          let
+            nixpkgs = if system == "x86_64-darwin" then inputs.nixpkgs-x86_64-darwin else inputs.nixpkgs;
+          in
+          nixpkgs.legacyPackages.${system};
       in
       {
         systems = [
@@ -81,6 +87,17 @@
               inherit lib pkgs;
               root = /. + builtins.unsafeDiscardStringContext inputs.baseline.outPath;
             } "baseline-lock";
+
+            cargoCheck = import ./nix/cargo.nix {
+              inherit lib pkgs;
+              inherit (inputs) baseline;
+              inherit (config.baseline.rust) toolchain;
+              inherit (config.baseline.devShell) stdenv;
+              root = /. + builtins.unsafeDiscardStringContext inputs.self.outPath;
+              native = {
+                inherit (config.baseline.rust) buildInputs nativeBuildInputs env;
+              };
+            };
 
             # The toolchain from rust-toolchain.toml.
             rustPlatform = pkgs.makeRustPlatform {
@@ -133,14 +150,18 @@
               if isLinux then
                 baseline.crates.motorsport-telemetry.overrideAttrs { inherit meta; }
               else
-                mkCli pkgs rustPlatform { };
+                mkCli pkgs rustPlatform {
+                  # Link macOS's own libiconv, so the binary runs without Nix.
+                  postFixup = ''
+                    bin="$out/bin/motorsport-telemetry"
+                    for lib in $(otool -L "$bin" | awk '/\/nix\/store\/.*libiconv/ { print $1 }'); do
+                      install_name_tool -change "$lib" /usr/lib/libiconv.2.dylib "$bin"
+                    done
+                  '';
+                };
           in
           {
-            _module.args.pkgs =
-              let
-                nixpkgs = if system == "x86_64-darwin" then inputs.nixpkgs-x86_64-darwin else inputs.nixpkgs;
-              in
-              nixpkgs.legacyPackages.${system};
+            _module.args.pkgs = pkgsFor system;
 
             baseline.rust = {
               buildInputs = [ pkgs.zstd ];
@@ -186,6 +207,11 @@
                 }
               );
 
+            # What CI needs to run `just` recipes that only call Nix.
+            devShells.ci = pkgs.mkShellNoCC {
+              packages = [ pkgs.just ];
+            };
+
             apps.default = {
               type = "app";
               program = "${cli}/bin/motorsport-telemetry";
@@ -196,7 +222,7 @@
                 inherit
                   lib
                   pkgs
-                  rustPlatform
+                  cargoCheck
                   spock
                   ;
                 inherit (config.baseline.rust) toolchain;
@@ -205,6 +231,33 @@
                 package = cli;
               };
           };
+
+        # The checks in the groups CI runs as parallel jobs. Together they are all
+        # of `nix flake check`'s checks, so a new check lands in `lint`.
+        flake.legacyPackages = lib.genAttrs config.systems (
+          system:
+          let
+            pkgs = pkgsFor system;
+            checks = inputs.self.checks.${system};
+            group =
+              name: wanted:
+              pkgs.linkFarm "ci-${name}" (
+                map (check: {
+                  name = check;
+                  path = checks.${check};
+                }) (lib.filter wanted (lib.attrNames checks))
+              );
+            isTest = lib.hasPrefix "tests";
+            isBuild = lib.hasPrefix "package";
+          in
+          {
+            ci = {
+              lint = group "lint" (check: !(isTest check || isBuild check));
+              test = group "test" isTest;
+              build = group "build" isBuild;
+            };
+          }
+        );
 
         # Adjust baseline's generated checks.
         flake.checks = lib.mkForce (

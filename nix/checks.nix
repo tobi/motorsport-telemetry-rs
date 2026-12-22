@@ -1,43 +1,44 @@
 {
   lib,
   pkgs,
-  rustPlatform,
+  cargoCheck,
   spock,
   toolchain,
 }:
 let
   repoSrc = import ./source.nix { inherit lib; };
+
+  # The workspace tests with every repository fixture, then doctests. spock is
+  # present so the lap-state trace conformance test runs.
+  tests =
+    name: profile:
+    cargoCheck {
+      inherit name;
+      nativeBuildInputs = [
+        spock
+        pkgs.z3
+      ];
+      env = {
+        CARGO_INCREMENTAL = "0";
+        CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
+        TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+      };
+      # The dependency build sees stubs without examples or integration tests, so
+      # also `build`: release binaries need panic=abort copies of dependencies.
+      dependenciesCommand = ''
+        cargo build ${profile} --workspace --all-targets
+        cargo test ${profile} --workspace --all-targets --no-run
+      '';
+      command = ''
+        cargo test ${profile} --workspace --all-targets
+        cargo test ${profile} --workspace --doc
+      '';
+    };
 in
 {
-  # The workspace tests with every repository fixture, in the release profile,
-  # plus doctests. spock is present so the lap-state trace conformance test runs.
-  tests = rustPlatform.buildRustPackage {
-    pname = "motorsport-telemetry-tests";
-    version = (lib.importTOML ../Cargo.toml).workspace.package.version;
-    src = repoSrc;
-    cargoLock.lockFile = ../Cargo.lock;
-    nativeBuildInputs = [ pkgs.pkg-config ];
-    nativeCheckInputs = [
-      spock
-      pkgs.z3
-    ];
-    buildInputs = [ pkgs.zstd ];
-    TZDIR = "${pkgs.tzdata}/share/zoneinfo";
-    dontBuild = true;
-    cargoTestFlags = [
-      "--workspace"
-      "--all-targets"
-    ];
-    preCheck = ''
-      export HOME="$TMPDIR"
-    '';
-    postCheck = ''
-      cargo test --offline --release --workspace --doc
-    '';
-    installPhase = ''
-      touch "$out"
-    '';
-  };
+  # Debug assertions and overflow checks on.
+  tests = tests "tests" "";
+  tests-release = tests "tests-release" "--release";
 
   fmt =
     pkgs.runCommand "motorsport-telemetry-fmt"
