@@ -151,7 +151,10 @@
                 baseline.crates.motorsport-telemetry.overrideAttrs { inherit meta; }
               else
                 mkCli pkgs rustPlatform {
-                  # Link macOS's own libiconv, so the binary runs without Nix.
+                  # The binary must run without Nix: zstd-sys compiles its bundled
+                  # zstd when pkg-config finds none, and libiconv is macOS's own.
+                  nativeBuildInputs = [ ];
+                  buildInputs = [ ];
                   postFixup = ''
                     bin="$out/bin/motorsport-telemetry"
                     for lib in $(otool -L "$bin" | awk '/\/nix\/store\/.*libiconv/ { print $1 }'); do
