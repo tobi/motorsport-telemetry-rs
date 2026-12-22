@@ -779,7 +779,7 @@ fn timer_seconds_per_unit(unit: &str, max_value: f64) -> Option<f64> {
     }
 }
 
-/// The running lap-timer / lap-progress channel [`timer_reset_laps`] reads.
+/// The running lap-timer / lap-progress channel `timer_reset_laps` reads.
 /// Recognized running-timer/progress spellings, in recovery priority order.
 pub const TIMER_NAMES: &[&str] = &[
     "currentlaptime",
@@ -957,7 +957,7 @@ fn refine_with_timer(
 /// Stint boundaries come from three signals, any of which is enough:
 ///
 /// * the counter walk already split the recording (every lap has `stint > 0`);
-/// * more than [`STINT_GAP_NS`] of unrecorded time between two laps, or an
+/// * more than `STINT_GAP_NS` of unrecorded time between two laps, or an
 ///   incomplete lap followed by another incomplete one (an in-lap and the
 ///   next out-lap that no counter separated);
 /// * an independently identified complete pit interval. Standstill alone

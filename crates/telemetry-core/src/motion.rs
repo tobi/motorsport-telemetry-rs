@@ -176,7 +176,7 @@ pub const STATIONARY_MPS: f64 = 0.5;
 /// Longest contiguous stretch of `[start_ns, end_ns)` with the car standing
 /// still, in nanoseconds, from a speed channel.
 ///
-/// Bins are at most one second and at most [`MAX_PROBES`] per interval, so
+/// Bins are at most one second and at most `MAX_PROBES` per interval, so
 /// the estimate resolves a stop to within a second on a normal lap and stays
 /// bounded on a corrupt duration. A bin with no plausible speed sample
 /// (grid gap, stale explicit sample, non-finite value) breaks a run rather

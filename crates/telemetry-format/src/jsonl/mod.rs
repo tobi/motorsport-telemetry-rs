@@ -345,7 +345,7 @@ impl JsonlRecording {
         &self.sidecar_groups
     }
 
-    /// Default visibility of each sample channel, aligned with [`TelemetrySource::channels`].
+    /// Default visibility of each sample channel, aligned with `TelemetrySource::channels`.
     pub fn channel_visible(&self) -> &[bool] {
         &self.channel_visible
     }

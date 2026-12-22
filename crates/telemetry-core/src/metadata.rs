@@ -2,21 +2,21 @@
 //!
 //! [`read_source_metadata`] is a small pipeline of named strategy functions:
 //!
-//! 1. [`derive_clock`] resolves the absolute clock (GPS week/ITOW, an explicit
+//! 1. `derive_clock` resolves the absolute clock (GPS week/ITOW, an explicit
 //!    source range, or nothing) plus the session candidate key.
-//! 2. [`driver_stints`] splits the recording by internal driver identifier.
-//! 3. Lap recovery lives in [`crate::laps`] and follows the precedence
+//! 2. `driver_stints` splits the recording by internal driver identifier.
+//! 3. Lap recovery lives in `crate::laps` and follows the precedence
 //!    `authoritative > counter > timer` (see the README "How laps are
-//!    recovered" section): [`crate::laps::authoritative_laps`],
-//!    [`crate::laps::counter_laps`], [`crate::laps::timer_reset_laps`], and
-//!    [`crate::laps::pick_laps`]; [`crate::laps::fastest_lap`] derives the
+//!    recovered" section): `crate::laps::authoritative_laps`,
+//!    `crate::laps::counter_laps`, `crate::laps::timer_reset_laps`, and
+//!    `crate::laps::pick_laps`; `crate::laps::fastest_lap` derives the
 //!    fastest lap from the chosen set.
-//! 4. [`video_summary`] collects linked-video counts and file references.
+//! 4. `video_summary` collects linked-video counts and file references.
 //!
 //! Timestamp and lap arithmetic uses `checked_*` primitives and skips a value
 //! on overflow (a dropped sample is noted at each site) rather than saturating.
-//! File-derived floats are narrowed to integers through [`finite_i64`] /
-//! [`finite_u64`], which return `None` for non-finite or out-of-range inputs.
+//! File-derived floats are narrowed to integers through `finite_i64` /
+//! `finite_u64`, which return `None` for non-finite or out-of-range inputs.
 
 use crate::names;
 use crate::{AppliedPass, TelemetrySource};
