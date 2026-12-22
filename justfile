@@ -72,11 +72,15 @@ lock:
 nix-check:
     nix flake check --keep-going
 
-# CI runs `nix-check` in three parallel Linux jobs: these, which share no work.
+# CI runs `nix-check` as three parallel jobs on Linux and on macOS: `ci-lint`,
+# `ci-test` and `ci-build`, which share no work. Linux also runs `ci-eval`.
 
-# Evaluate every system, then fmt, Clippy, Spock, doc, deny and baseline.lock.
-ci-lint:
+# Evaluate every system's outputs, building nothing.
+ci-eval:
     nix flake check --all-systems --no-build
+
+# fmt, Clippy, Spock, doc, deny and (on x86_64 Linux) baseline.lock.
+ci-lint:
     nix build --keep-going --no-link -L .#ci.lint
 
 # Workspace tests and doctests, debug and release.

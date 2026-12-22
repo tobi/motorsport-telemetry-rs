@@ -7,9 +7,9 @@ runs. After any `Cargo.toml` or `Cargo.lock` change run `just lock` (x86_64
 Linux) and commit `baseline.lock` with it; the `treefmt` flake check fails when
 it is stale.
 
-CI runs `just nix-check` on Linux as three parallel jobs (`ci-lint`, `ci-test`,
-`ci-build`) plus the cross builds, and the whole of it on macOS. Windows has no
-Nix and runs `just check-rust test` and a Cargo release build.
+CI runs `just nix-check` on Linux and macOS as three parallel jobs each
+(`ci-lint`, `ci-test`, `ci-build`), plus the cross builds on Linux. Windows has
+no Nix and runs `just check-rust test` and a Cargo release build.
 
 x86_64 and aarch64 Linux build per crate with `ominit/baseline`; macOS and the
 cross targets use `buildRustPackage`, since `baseline.lock` only describes Linux.

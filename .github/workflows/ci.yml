@@ -15,40 +15,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # `lint`, `test` and `build` are `nix flake check` split into jobs that share
-  # no work (see the `ci-*` recipes in the justfile).
-  lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  # Together these are `nix flake check`, split into jobs that share no work
+  # (see the `ci-*` recipes in the justfile).
+  nix:
+    name: ${{ matrix.group }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        group: [lint, test, build]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup-nix
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - run: nix develop --accept-flake-config .#ci -c just ci-lint
+      - if: matrix.group == 'lint' && runner.os == 'Linux'
+        run: nix develop --accept-flake-config .#ci -c just ci-eval
+      - run: nix develop --accept-flake-config .#ci -c just ci-${{ matrix.group }}
       # Core depends on the atlas, which need not be published yet. Modern
       # Cargo stages selected workspace packages together for verification.
-      - run: nix develop --accept-flake-config -c just package-check
-
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-nix
+      - if: matrix.group == 'lint' && runner.os == 'Linux'
+        run: nix develop --accept-flake-config -c just package-check
+      - name: Build and check the macOS CLI
+        if: matrix.group == 'build' && runner.os == 'macOS'
+        run: |
+          nix develop --accept-flake-config .#ci -c just build
+          bin=result/bin/motorsport-telemetry
+          "$bin" --version
+          # The artifact must not depend on libraries only Nix machines have.
+          otool -L "$bin"
+          ! otool -L "$bin" | grep /nix/store
+      - name: Upload CLI
+        if: matrix.group == 'build' && runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - run: nix develop --accept-flake-config .#ci -c just ci-test
-
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-nix
-        with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - run: nix develop --accept-flake-config .#ci -c just ci-build
+          name: motorsport-telemetry-macOS-ARM64
+          path: result/bin/motorsport-telemetry
+          if-no-files-found: error
 
   cross:
     name: Cross (${{ matrix.target }})
@@ -78,30 +83,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
-          path: result/bin/motorsport-telemetry
-          if-no-files-found: error
-
-  macos:
-    name: macOS arm64
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-nix
-        with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - run: nix develop --accept-flake-config .#ci -c just nix-check build
-      - name: Smoke test CLI
-        run: |
-          bin=result/bin/motorsport-telemetry
-          "$bin" --version
-          # The artifact must not depend on libraries only Nix machines have.
-          otool -L "$bin"
-          ! otool -L "$bin" | grep /nix/store
-      - name: Upload CLI
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: motorsport-telemetry-macOS-ARM64
           path: result/bin/motorsport-telemetry
           if-no-files-found: error
 
