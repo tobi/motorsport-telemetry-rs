@@ -3,7 +3,9 @@
 ## Nix and `just`
 
 Work inside `nix develop`; `just verify` before pushing, `just ci` for what CI
-runs. After any `Cargo.toml` or `Cargo.lock` change run `just lock` (x86_64
+runs (`nix flake check` and the build, not `verify`). A new gate in `check` or
+`test` also needs a flake check in `nix/checks.nix`, or CI never runs it; CI
+takes no plain Cargo steps. After any `Cargo.toml` or `Cargo.lock` change run `just lock` (x86_64
 Linux) and commit `baseline.lock` with it; the `treefmt` flake check fails when
 it is stale.
 

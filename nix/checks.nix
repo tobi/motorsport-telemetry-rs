@@ -40,6 +40,29 @@ in
   tests = tests "tests" "";
   tests-release = tests "tests-release" "--release";
 
+  # The first two crates to publish package and build from their own tarballs.
+  # Core depends on the atlas, which need not be published yet. Cargo can't
+  # stage that over a vendored registry, so the packaged atlas is added to a
+  # copy of the vendor directory first. (Not named package-*: CI's build group
+  # takes that prefix.)
+  crate-packaging = cargoCheck {
+    name = "crate-packaging";
+    command = ''
+      cargo package -p motorsport-track-atlas --allow-dirty
+
+      crate=$(echo "$CARGO_TARGET_DIR"/package/motorsport-track-atlas-*.crate)
+      vendor=$(awk -F '"' '/^directory = / { print $2; exit }' .cargo/config.toml)
+      cp -R "$vendor" "$TMPDIR/vendor"
+      chmod u+w "$TMPDIR/vendor"
+      tar -xzf "$crate" -C "$TMPDIR/vendor"
+      printf '{"files":{},"package":"%s"}' "$(sha256sum "$crate" | cut -d ' ' -f 1)" \
+        > "$TMPDIR/vendor/$(basename "$crate" .crate)/.cargo-checksum.json"
+      substituteInPlace .cargo/config.toml --replace-fail "$vendor" "$TMPDIR/vendor"
+
+      cargo package -p motorsport-telemetry-core --allow-dirty
+    '';
+  };
+
   fmt =
     pkgs.runCommand "motorsport-telemetry-fmt"
       {

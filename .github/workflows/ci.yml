@@ -15,8 +15,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Together these are `nix flake check`, split into jobs that share no work
-  # (see the `ci-*` recipes in the justfile).
+  # Together these are `just ci` (`nix flake check` and the build), split into
+  # jobs that share no work. Cargo runs only inside Nix: add gates as flake
+  # checks, not as steps here.
   nix:
     name: ${{ matrix.group }} (${{ matrix.os }})
     strategy:
@@ -34,10 +35,6 @@ jobs:
       - if: matrix.group == 'lint' && runner.os == 'Linux'
         run: nix develop --accept-flake-config .#ci -c just ci-eval
       - run: nix develop --accept-flake-config .#ci -c just ci-${{ matrix.group }}
-      # Core depends on the atlas, which need not be published yet. Modern
-      # Cargo stages selected workspace packages together for verification.
-      - if: matrix.group == 'lint' && runner.os == 'Linux'
-        run: nix develop --accept-flake-config -c just package-check
       - name: Build and check the macOS CLI
         if: matrix.group == 'build' && runner.os == 'macOS'
         run: |

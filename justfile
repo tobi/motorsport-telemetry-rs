@@ -6,7 +6,10 @@
 #   check   static checks only, no tests
 #   test    runtime tests only
 #   verify  check + test + Spock model checks and proofs: run before pushing
-#   ci      what GitHub Actions runs: verify + nix flake check + build
+#   ci      what GitHub Actions runs: nix flake check + build
+#
+# CI never runs `check`, `test` or `verify`: every gate in them is also a flake
+# check. A new gate needs both, or CI never runs it.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 # The native Windows CI job runs `check-rust` and `test`; plain `bash` there is WSL's.
@@ -44,8 +47,8 @@ test:
 # Everything verifiable from the dev shell. Run this before pushing.
 verify: check test spock
 
-# The full gate, as GitHub Actions runs it.
-ci: verify nix-check build
+# What GitHub Actions runs (there split into the `ci-*` recipes below).
+ci: nix-check build
 
 # `check` plus the Spock model checks and proofs.
 lint: check spock
@@ -79,7 +82,7 @@ nix-check:
 ci-eval:
     nix flake check --all-systems --no-build
 
-# fmt, Clippy, Spock, doc, deny and (on x86_64 Linux) baseline.lock.
+# fmt, Clippy, Spock, doc, deny, crate packaging and (x86_64 Linux) baseline.lock.
 ci-lint:
     nix build --keep-going --no-link -L .#ci.lint
 
@@ -90,10 +93,6 @@ ci-test:
 # The per-crate package builds.
 ci-build:
     nix build --keep-going --no-link -L .#ci.build
-
-# Check that the first two crates to publish package and verify.
-package-check:
-    cargo package -p motorsport-track-atlas -p motorsport-telemetry-core --allow-dirty
 
 # Install the release CLI to PREFIX/bin (default ~/.local/bin); DESTDIR is honoured.
 install:

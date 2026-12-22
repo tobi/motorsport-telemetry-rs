@@ -59,7 +59,7 @@ and the Nix tools.
 | `just check` | formatting and Clippy, no tests |
 | `just test` | workspace tests and doctests |
 | `just verify` | `check`, `test` and the Spock proofs; run before pushing |
-| `just ci` | `verify`, `nix flake check` and `build`, as CI does |
+| `just ci` | `nix flake check` and `build`, as CI does |
 | `just format` | formats sources and refreshes `baseline.lock` |
 | `just lock` | refreshes `baseline.lock` after Cargo changes |
 
