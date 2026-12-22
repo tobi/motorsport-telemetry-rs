@@ -1,20 +1,21 @@
-PREFIX ?= $(HOME)/.local
-BINDIR := $(PREFIX)/bin
-
-CARGO ?= cargo
-BIN := motorsport-telemetry
-
+# Compatibility wrapper: the recipes live in the justfile (needs `just`, which
+# `nix develop` provides).
 .PHONY: build install uninstall clean
 
-build:
-	$(CARGO) build --release --bin $(BIN)
+export PREFIX
+export DESTDIR
+export CARGO
 
-install: build
-	install -d "$(DESTDIR)$(BINDIR)"
-	install -m 0755 "target/release/$(BIN)" "$(DESTDIR)$(BINDIR)/$(BIN)"
+CARGO ?= cargo
+
+build:
+	$(CARGO) build --release --bin motorsport-telemetry
+
+install:
+	just install
 
 uninstall:
-	rm -f "$(DESTDIR)$(BINDIR)/$(BIN)"
+	just uninstall
 
 clean:
 	$(CARGO) clean

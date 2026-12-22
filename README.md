@@ -25,7 +25,7 @@ Video files remain separate; their timestamps and references are preserved.
 ## CLI
 
 Install from crates.io with `cargo install motorsport-telemetry`, from source
-with `just install` / `make install`, or run via Nix (`nix run github:tobi/motorsport-telemetry-rs`):
+with `just install`, or run via Nix (`nix run github:tobi/motorsport-telemetry-rs`):
 
 ```sh
 cargo run -p motorsport-telemetry -- inspect recording.mp4
@@ -46,6 +46,26 @@ an affine clock fit (`offset_ns` + `rate_ppm`), transfers missing channels,
 attaches synced video via `vf` (with BLAKE3 hash) + affine `vmap`, recovers UTC
 and venue timezone, persists `meta.merge` provenance, and runs the pass registry.
 Run `motorsport-telemetry help <command>` for options and examples.
+
+## Development
+
+`nix develop` (or `direnv allow`) provides the pinned toolchain, `just`, Spock
+and the Nix tools.
+
+| Command | Does |
+|---|---|
+| `just dev <args>` | runs the CLI from the working tree |
+| `just build` | builds the release CLI with Nix |
+| `just check` | formatting and Clippy, no tests |
+| `just test` | workspace tests and doctests |
+| `just verify` | `check`, `test` and the Spock proofs; run before pushing |
+| `just ci` | `verify`, `nix flake check` and `build`, as CI does |
+| `just format` | formats sources and refreshes `baseline.lock` |
+| `just lock` | refreshes `baseline.lock` after Cargo changes |
+
+`just lock` runs on x86_64 Linux only, the platform
+[baseline](https://github.com/ominit/baseline) plans builds for. Optional secrets
+are declared in `secretspec.toml`; none are needed to build or test.
 
 ## Rust API
 

@@ -104,8 +104,10 @@ unnecessary_self_imports = "warn"
 unwrap_used = "warn"
 verbose_file_reads = "warn"
 
+# No cross-crate LTO, so each crate stays its own cached Nix derivation. The
+# cross packages and the CLI artifact workflow turn thin LTO back on.
 [profile.release]
-lto = "thin"
-codegen-units = 1
+lto = false
+codegen-units = 16
 panic = "abort"
 strip = "debuginfo"

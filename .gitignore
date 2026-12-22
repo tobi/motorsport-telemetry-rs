@@ -19,3 +19,4 @@ __pycache__/
 
 /tests/fixtures/public/
 *.parquet
+/.direnv/

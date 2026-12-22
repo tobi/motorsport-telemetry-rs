@@ -1,4 +1,6 @@
+# The one toolchain for local work, Nix and CI. `rust-version` in Cargo.toml is
+# the MSRV and is separate from this pin.
 [toolchain]
-channel = "stable"
-components = ["clippy", "rustfmt"]
+channel = "1.100.1"
+components = ["clippy", "rustfmt", "rust-src"]
 profile = "minimal"

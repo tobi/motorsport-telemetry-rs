@@ -1,5 +1,18 @@
 # Agent notes
 
+## Nix and `just`
+
+Work inside `nix develop`; `just verify` before pushing, `just ci` for what CI
+runs. After any `Cargo.toml` or `Cargo.lock` change run `just lock` (x86_64
+Linux) and commit `baseline.lock` with it; the `treefmt` flake check fails when
+it is stale.
+
+x86_64 and aarch64 Linux build per crate with `ominit/baseline`; macOS and the
+cross targets use `buildRustPackage`, since `baseline.lock` only describes Linux.
+baseline sees only a crate's own directory, so its per-crate test checks are
+dropped in `flake.nix` (tests here read `tests/fixtures`, `spec/` and
+`telemetry.schema.json`) and `nix/checks.nix` runs the workspace tests instead.
+
 ## Shared primitives (`crates/telemetry-core`)
 
 Readers implement `TelemetrySource` and nothing beside it. Timing is one of
