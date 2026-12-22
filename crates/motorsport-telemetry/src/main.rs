@@ -1694,6 +1694,9 @@ fn select_event_date(
     telemetry: Option<(CivilDate, String)>,
     created: Option<CivilDate>,
 ) -> EventDate {
+    // A reset file time (macOS lowers the creation time to an epoch mtime, as
+    // Nix and some archivers set) says nothing about when the file was made.
+    let created = created.filter(plausible_date);
     if let (Some((telemetry_date, telemetry_source)), Some(created_date)) = (&telemetry, created) {
         let age_days = days_from_civil(created_date) - days_from_civil(*telemetry_date);
         let future_days = -age_days;
@@ -2436,5 +2439,23 @@ mod tests {
         assert_eq!(selected.selected, Some(created.to_string()));
         assert_eq!(selected.source.as_deref(), Some("file_created_at"));
         assert!(selected.warning.unwrap().contains("rejected gps_clock"));
+    }
+
+    #[test]
+    fn ignores_an_epoch_creation_date() {
+        let telemetry = CivilDate {
+            year: 2026,
+            month: 8,
+            day: 1,
+        };
+        let epoch = CivilDate {
+            year: 1970,
+            month: 1,
+            day: 1,
+        };
+        let selected = select_event_date(Some((telemetry, "gps_clock".into())), Some(epoch));
+        assert_eq!(selected.selected, Some(telemetry.to_string()));
+        assert_eq!(selected.warning, None);
+        assert_eq!(select_event_date(None, Some(epoch)).selected, None);
     }
 }
