@@ -70,8 +70,19 @@ pub struct ContextLayer {
     pub attribution: &'static str,
     /// Licence of the layer's data.
     pub license: &'static str,
+    compressed: &'static [u8],
+}
+
+impl ContextLayer {
     /// The layer as a `GeoJSON` feature collection (EPSG:4326, longitude first).
-    pub geojson: &'static str,
+    ///
+    /// Unpacked on every call, up to a few megabytes: keep what you make of it. `None` only for a
+    /// damaged build.
+    #[must_use]
+    pub fn geojson(&self) -> Option<String> {
+        let bytes = miniz_oxide::inflate::decompress_to_vec_zlib(self.compressed).ok()?;
+        String::from_utf8(bytes).ok()
+    }
 }
 
 /// The nearest facility match and its default layout.
@@ -199,16 +210,14 @@ mod tests {
     }
 
     #[test]
-    fn context_layers_are_optional_and_credited() {
-        for slug in ["spa-francorchamps", "road-atlanta"] {
-            let layers = context_layers(slug);
-            assert_eq!(
-                layers.iter().map(|layer| layer.id).collect::<Vec<_>>(),
-                ["terrain", "surroundings"]
-            );
-            for layer in layers {
-                let data: serde_json::Value = serde_json::from_str(layer.geojson).unwrap();
-                assert_eq!(data["track"], slug);
+    fn every_context_layer_unpacks_and_is_credited() {
+        for (slug, layers) in CONTEXTS {
+            assert!(find_track(slug).is_some());
+            assert!(std::ptr::eq(context_layers(slug), *layers));
+            for layer in *layers {
+                let data: serde_json::Value =
+                    serde_json::from_str(&layer.geojson().unwrap()).unwrap();
+                assert_eq!(data["track"], *slug);
                 assert_eq!(data["id"], layer.id);
                 assert_eq!(data["version"], layer.version);
                 assert_ne!(
@@ -216,14 +225,19 @@ mod tests {
                     &[] as &[serde_json::Value]
                 );
                 assert!(!layer.attribution.is_empty() && !layer.license.is_empty());
+                if layer.id == "surroundings" {
+                    assert!(layer.attribution.contains("OpenStreetMap"));
+                }
             }
-            assert!(layers[1].attribution.contains("OpenStreetMap"));
         }
-        assert_eq!(context_layers("road-america"), []);
+        let ids = |slug| {
+            context_layers(slug)
+                .iter()
+                .map(|l| l.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("spa-francorchamps"), ["terrain", "surroundings"]);
         assert_eq!(context_layers("unknown"), []);
-        for (slug, _) in CONTEXTS {
-            assert!(find_track(slug).is_some());
-        }
     }
 
     #[test]

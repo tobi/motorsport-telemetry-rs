@@ -17,8 +17,9 @@ timing sectors and complexes. Each facility also carries its IANA timezone
 
 `context_layers("spa-francorchamps")` returns the facility's optional terrain
 contours and mapped surroundings (roads, buildings, runoff) as `GeoJSON`, for
-drawing quietly behind a lap. Each layer carries its own attribution, which must
-be shown with it; surroundings are `ODbL`. Most facilities have none.
+drawing quietly behind a lap. They are stored compressed; `ContextLayer::geojson`
+unpacks one. Each layer carries its own attribution, which must be shown with it;
+surroundings are `ODbL`. A facility may have none.
 
 The dataset is committed and generated before publication, so crate builds are
 offline and reproducible. Refresh it explicitly with:

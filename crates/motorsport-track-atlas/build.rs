@@ -27,7 +27,7 @@ fn context_layers(track: &Value, out: &Path) -> String {
         fs::copy(Path::new("data").join(file), out.join(&name)).expect("copy context sidecar");
         write!(
             code,
-            "ContextLayer {{ id: {}, version: {}, attribution: {}, license: {}, geojson: include_str!(concat!(env!(\"OUT_DIR\"), {})) }},",
+            "ContextLayer {{ id: {}, version: {}, attribution: {}, license: {}, compressed: include_bytes!(concat!(env!(\"OUT_DIR\"), {})) }},",
             text(&layer["id"]),
             layer["version"].as_u64().expect("context layer version"),
             text(&layer["source"]["attribution"]),

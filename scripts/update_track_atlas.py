@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,11 +36,11 @@ def main() -> None:
                 layout["centerline_geojson"] = json.loads(
                     geometry_path.read_text(encoding="utf-8")
                 )
-        # The bulk geometry stays in files of its own: tracks.jsonl only refers to it.
+        # The bulk geometry stays in files of its own, compressed: tracks.jsonl only refers to it.
         for layer in (track.get("context") or {}).get("layers", []):
             path = source / "tracks" / track["slug"] / "raw" / layer["file"]
-            layer["file"] = f"context/{track['slug']}_{layer['id']}.geojson"
-            sidecars[layer["file"]] = path.read_bytes()
+            layer["file"] = f"context/{track['slug']}_{layer['id']}.geojson.zz"
+            sidecars[layer["file"]] = zlib.compress(path.read_bytes(), 9)
         records.append(json.dumps(track, separators=(",", ":")))
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "tracks.jsonl").write_text("\n".join(records) + "\n", encoding="utf-8")

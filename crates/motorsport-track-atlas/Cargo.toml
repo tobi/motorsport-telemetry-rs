@@ -13,6 +13,7 @@ include = ["src/**", "data/**", "build.rs", "Cargo.toml", "README.md"]
 build = "build.rs"
 
 [dependencies]
+miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
