@@ -8,21 +8,49 @@
 
 use serde_json::Value;
 use std::fmt::Write;
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 fn q(value: &str) -> String {
     format!("{value:?}")
 }
 
+/// The facility's context layers. Their sidecars are copied beside the generated catalog.
+fn context_layers(track: &Value, out: &Path) -> String {
+    let mut code = String::new();
+    for layer in track["context"]["layers"].as_array().into_iter().flatten() {
+        let text = |value: &Value| q(value.as_str().expect("context layer text"));
+        let file = layer["file"].as_str().expect("context layer file");
+        let name = file.replace('/', "_");
+        fs::copy(Path::new("data").join(file), out.join(&name)).expect("copy context sidecar");
+        write!(
+            code,
+            "ContextLayer {{ id: {}, version: {}, attribution: {}, license: {}, geojson: include_str!(concat!(env!(\"OUT_DIR\"), {})) }},",
+            text(&layer["id"]),
+            layer["version"].as_u64().expect("context layer version"),
+            text(&layer["source"]["attribution"]),
+            text(&layer["source"]["license"]),
+            q(&format!("/{name}"))
+        )
+        .expect("append generated context layer");
+    }
+    code
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=data/tracks.jsonl");
     println!("cargo:rerun-if-changed=data/track-atlas-revision.txt");
+    println!("cargo:rerun-if-changed=data/context");
     let input = fs::read_to_string("data/tracks.jsonl").expect("read track-atlas tracks.jsonl");
     let revision = fs::read_to_string("data/track-atlas-revision.txt")
         .expect("read track-atlas revision")
         .trim()
         .to_owned();
+    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo OUT_DIR"));
     let mut tracks = String::new();
+    let mut contexts = String::new();
     for line in input.lines().filter(|line| !line.trim().is_empty()) {
         let track: Value = serde_json::from_str(line).expect("parse track-atlas JSONL");
         let slug = track["slug"].as_str().expect("track slug");
@@ -79,6 +107,10 @@ fn main() {
                 q(&ranges_json)
             ).expect("append generated layout");
         }
+        let layers = context_layers(&track, &out);
+        if !layers.is_empty() {
+            write!(contexts, "({}, &[{layers}]),", q(slug)).expect("append generated context");
+        }
         write!(
             tracks,
             "Track {{ slug: {}, name: {}, aka: &[{aka}], country: {}, timezone: {}, latitude: {lat}, longitude: {lon}, layouts: &[{layout_code}] }},",
@@ -86,10 +118,10 @@ fn main() {
         ).expect("append generated track");
     }
     let output = format!(
-        "/// Upstream track-atlas Git revision used to generate this catalog.\npub const TRACK_ATLAS_REVISION: &str = {};\n/// Complete generated track catalog. Prefer [`tracks`] for normal access.\npub static TRACKS: &[Track] = &[{}];\n",
+        "/// Upstream track-atlas Git revision used to generate this catalog.\npub const TRACK_ATLAS_REVISION: &str = {};\n/// Complete generated track catalog. Prefer [`tracks`] for normal access.\npub static TRACKS: &[Track] = &[{}];\nstatic CONTEXTS: &[(&str, &[ContextLayer])] = &[{}];\n",
         q(&revision),
-        tracks
+        tracks,
+        contexts
     );
-    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo OUT_DIR")).join("track_atlas.rs");
-    fs::write(out, output).expect("write generated track atlas");
+    fs::write(out.join("track_atlas.rs"), output).expect("write generated track atlas");
 }

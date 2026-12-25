@@ -56,6 +56,24 @@ pub struct Track {
     pub layouts: &'static [Layout],
 }
 
+/// One optional layer of what surrounds a facility: terrain contours, or mapped roads and buildings.
+///
+/// For display behind a lap only: never a surveyed track edge, a road grade or an input to lap
+/// timing. The schema, feature classes and accuracy limits are in track-atlas's `docs/CONTEXT.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextLayer {
+    /// `terrain` or `surroundings`.
+    pub id: &'static str,
+    /// Version of the layer's data.
+    pub version: u64,
+    /// Credit that must be shown wherever the layer is drawn.
+    pub attribution: &'static str,
+    /// Licence of the layer's data.
+    pub license: &'static str,
+    /// The layer as a `GeoJSON` feature collection (EPSG:4326, longitude first).
+    pub geojson: &'static str,
+}
+
 /// The nearest facility match and its default layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackMatch {
@@ -77,6 +95,16 @@ pub fn tracks() -> &'static [Track] {
 /// Finds a facility by its exact track-atlas slug.
 pub fn find_track(slug: &str) -> Option<&'static Track> {
     TRACKS.iter().find(|track| track.slug == slug)
+}
+
+/// Terrain and surroundings of a facility by its exact slug; empty for facilities without any.
+///
+/// Apart from [`Track`], so that programs which don't draw it don't carry its geometry.
+pub fn context_layers(slug: &str) -> &'static [ContextLayer] {
+    CONTEXTS
+        .iter()
+        .find(|(facility, _)| *facility == slug)
+        .map_or(&[], |(_, layers)| layers)
 }
 
 /// IANA timezone for a venue name, slug, or alias.
@@ -168,6 +196,34 @@ mod tests {
         assert_eq!(matched.layout.length_m, Some(6514.0));
         assert!(matched.layout.point_layers_json.contains("corners"));
         assert!(matched.layout.range_layers_json.contains("timing_sectors"));
+    }
+
+    #[test]
+    fn context_layers_are_optional_and_credited() {
+        for slug in ["spa-francorchamps", "road-atlanta"] {
+            let layers = context_layers(slug);
+            assert_eq!(
+                layers.iter().map(|layer| layer.id).collect::<Vec<_>>(),
+                ["terrain", "surroundings"]
+            );
+            for layer in layers {
+                let data: serde_json::Value = serde_json::from_str(layer.geojson).unwrap();
+                assert_eq!(data["track"], slug);
+                assert_eq!(data["id"], layer.id);
+                assert_eq!(data["version"], layer.version);
+                assert_ne!(
+                    data["features"].as_array().unwrap(),
+                    &[] as &[serde_json::Value]
+                );
+                assert!(!layer.attribution.is_empty() && !layer.license.is_empty());
+            }
+            assert!(layers[1].attribution.contains("OpenStreetMap"));
+        }
+        assert_eq!(context_layers("road-america"), []);
+        assert_eq!(context_layers("unknown"), []);
+        for (slug, _) in CONTEXTS {
+            assert!(find_track(slug).is_some());
+        }
     }
 
     #[test]

@@ -15,6 +15,11 @@ point layers such as corners/start-finish/pit markers, and range layers such as
 timing sectors and complexes. Each facility also carries its IANA timezone
 (`timezone_for_venue("Sebring")` → `America/New_York`).
 
+`context_layers("spa-francorchamps")` returns the facility's optional terrain
+contours and mapped surroundings (roads, buildings, runoff) as `GeoJSON`, for
+drawing quietly behind a lap. Each layer carries its own attribution, which must
+be shown with it; surroundings are `ODbL`. Most facilities have none.
+
 The dataset is committed and generated before publication, so crate builds are
 offline and reproducible. Refresh it explicitly with:
 

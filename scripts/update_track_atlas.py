@@ -23,6 +23,7 @@ def main() -> None:
         ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
     ).strip()
     records = []
+    sidecars = {}
     for line in tracks.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -34,9 +35,18 @@ def main() -> None:
                 layout["centerline_geojson"] = json.loads(
                     geometry_path.read_text(encoding="utf-8")
                 )
+        # The bulk geometry stays in files of its own: tracks.jsonl only refers to it.
+        for layer in (track.get("context") or {}).get("layers", []):
+            path = source / "tracks" / track["slug"] / "raw" / layer["file"]
+            layer["file"] = f"context/{track['slug']}_{layer['id']}.geojson"
+            sidecars[layer["file"]] = path.read_bytes()
         records.append(json.dumps(track, separators=(",", ":")))
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "tracks.jsonl").write_text("\n".join(records) + "\n", encoding="utf-8")
+    shutil.rmtree(DATA / "context", ignore_errors=True)
+    for file, content in sidecars.items():
+        (DATA / file).parent.mkdir(parents=True, exist_ok=True)
+        (DATA / file).write_bytes(content)
     shutil.copyfile(attribution, DATA / "ATTRIBUTION.md")
     (DATA / "track-atlas-revision.txt").write_text(revision + "\n", encoding="utf-8")
     print(f"updated track-atlas data to {revision}")
